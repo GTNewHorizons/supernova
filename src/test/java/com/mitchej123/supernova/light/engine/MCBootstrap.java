@@ -29,6 +29,8 @@ public final class MCBootstrap {
         public static final int INDEX_PROBE = 200;
         public static final int TILE_LAMP = 201;
         public static final int GREEN_EDGE_LAMP = 203;
+        public static final int FIXTURE_FAST_LEAVES = 210, FIXTURE_FANCY_LEAVES = 211, FIXTURE_SLAB = 212, FIXTURE_STAIRS = 213;
+        public static final int FIXTURE_WHITE_LAMP = 217, FIXTURE_ORANGE_LAMP = 218, FIXTURE_BLUE_LAMP = 219;
         public static final int REMAP_LAMP = 300, REMAP_LAMP_TARGET = 555;
         public static final int REMAP_GLASS = 310, REMAP_GLASS_TARGET = 600;
         public static final int REMAP_SIDED = 320, REMAP_SIDED_TARGET = 610;
@@ -83,10 +85,14 @@ public final class MCBootstrap {
         ((RegistryNamespacedDefaultedByKey) Block.blockRegistry).addObject(newId, name, block);
     }
 
-    /** {@code type} is allocated without running any constructor. */
     public static Block registerTestBlock(int id, String name, Class<? extends Block> type, int lightOpacity, boolean opaque, int lightValue) {
+        return registerTestBlock(id, name, type, Material.rock, lightOpacity, opaque, lightValue);
+    }
+
+    /** {@code type} is allocated without running any constructor. */
+    public static Block registerTestBlock(int id, String name, Class<? extends Block> type, Material material, int lightOpacity, boolean opaque, int lightValue) {
         if (!initialized) throw new IllegalStateException("Call MCBootstrap.init() first");
-        final Block block = createBlock(getUnsafe(), type, Material.rock, lightOpacity, opaque, lightValue);
+        final Block block = createBlock(getUnsafe(), type, material, lightOpacity, opaque, lightValue);
         ((RegistryNamespacedDefaultedByKey) Block.blockRegistry).addObject(id, name, block);
         return block;
     }
