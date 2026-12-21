@@ -38,6 +38,7 @@ final class LightFixture {
         STONE(Blocks.stone, 0, new Cell(0, 0xFFF, 0, false)),
         WATER(register(TestIds.FIXTURE_WATER, BlockStaticLiquid.class, Material.water, 3), 0, new Cell(0, 0x333, 0, false)),
         RED_GLASS(register(TestIds.FIXTURE_STAINED_GLASS, BlockStainedGlass.class, Material.glass, 0), 14, new Cell(0, 0x0FF, 0, true)),
+        TINTED_GLASS(register(TestIds.FIXTURE_TINTED_GLASS, BlockStainedGlass.class, Material.glass, 0), 0, new Cell(0, 0x055, 0, true)),
         FAST_LEAVES(register(TestIds.FIXTURE_FAST_LEAVES, BlockOldLeaf.class, Material.leaves, 1), 0, new Cell(0, 0x111, 0, false)),
         FANCY_LEAVES(register(TestIds.FIXTURE_FANCY_LEAVES, BlockOldLeaf.class, Material.leaves, 1), 0, new Cell(0, 0x111, 0, false)),
         BOTTOM_SLAB(register(TestIds.FIXTURE_SLAB, BlockWoodSlab.class, Material.wood, 255), 0, new Cell(0, 0, 0, false)),
@@ -66,7 +67,7 @@ final class LightFixture {
             for (final Kind lamp : new Kind[] { WHITE_LAMP, ORANGE_LAMP, BLUE_LAMP }) {
                 LightColorRegistry.register(lamp.block, unpack(lamp.cell.emission()));
             }
-            for (final Kind filter : new Kind[] { WATER, RED_GLASS, FAST_LEAVES, FANCY_LEAVES }) {
+            for (final Kind filter : new Kind[] { WATER, RED_GLASS, TINTED_GLASS, FAST_LEAVES, FANCY_LEAVES }) {
                 final int f = filter.cell.filter();
                 TranslucencyRegistry.registerTransmittance(filter.block, 15 - (f >> 8), 15 - (f >> 4 & 15), 15 - (f & 15));
             }
@@ -99,11 +100,14 @@ final class LightFixture {
     private final long seed;
     private final Random random;
     private final Kind[] palette;
+    private final boolean late;
     private final Boolean[][] pendingSections;
     private IntOpenHashSet[] pendingPositions;
+    private Boolean[][] heldSections;
+    private IntOpenHashSet[] heldPositions;
     private int edits;
 
-    private LightFixture(EngineKind lane, int sizeY, long seed, Kind[] palette) {
+    private LightFixture(EngineKind lane, int sizeY, long seed, boolean late, Kind[] palette) {
         this.lane = lane;
         this.engine = (SupernovaRGBEngine) lane.create();
         this.chunks = new Chunk[lane == EngineKind.BLOCK ? 2 : 1];
@@ -118,14 +122,15 @@ final class LightFixture {
         this.seed = seed;
         this.random = new Random(seed);
         this.palette = palette;
+        this.late = late;
         for (int cx = 0; cx < this.chunks.length; cx++) {
             this.chunks[cx] = new Chunk(MCBootstrap.getServerWorld(), cx, 0);
         }
     }
 
     /** Two chunks for block light, to cover a seam; one for sky, whose neighbors would let in light the solver cannot see. */
-    LightFixture(EngineKind lane, long seed, Kind... palette) {
-        this(lane, 32, seed, palette);
+    LightFixture(EngineKind lane, long seed, boolean late, Kind... palette) {
+        this(lane, 32, seed, late, palette);
         for (int cx = 0; cx < this.chunks.length; cx++) {
             for (int sy = MIN_SECTION; sy < MIN_SECTION + this.sizeY / 16; sy++) {
                 this.chunks[cx].getBlockStorageArray()[sy] = new TestSection(sy << 4, false);
@@ -145,7 +150,7 @@ final class LightFixture {
 
     /** A section exists only once something is placed in it. */
     LightFixture(EngineKind lane, int sections) {
-        this(lane, sections * 16, 0, null);
+        this(lane, sections * 16, 0, false, null);
         for (int z = 0; z < SIZE_Z; z++) {
             for (int x = 0; x < this.sizeX; x++) {
                 place(x, 0, z, Kind.STONE);
@@ -197,31 +202,60 @@ final class LightFixture {
 
     void applyEdits() {
         this.edits++;
+        process(takeSections(), takePositions());
+    }
+
+    private Boolean[][] takeSections() {
+        final Boolean[][] sections = this.pendingSections.clone();
+        Arrays.fill(this.pendingSections, null);
+        return sections;
+    }
+
+    private IntOpenHashSet[] takePositions() {
+        final IntOpenHashSet[] positions = this.pendingPositions;
+        this.pendingPositions = newPositions();
+        return positions;
+    }
+
+    private void process(Boolean[][] sections, IntOpenHashSet[] positions) {
         for (int cx = 0; cx < this.chunks.length; cx++) {
-            final Boolean[] sections = this.pendingSections[cx];
-            final IntOpenHashSet positions = this.pendingPositions[cx];
-            if (sections == null && positions.isEmpty()) continue;
+            if (sections[cx] == null && positions[cx].isEmpty()) continue;
             openCaches(cx);
-            if (sections != null) {
-                final boolean[] ret = this.engine.handleEmptySectionChanges(this.chunks[cx], sections, false);
+            if (sections[cx] != null) {
+                final boolean[] ret = this.engine.handleEmptySectionChanges(this.chunks[cx], sections[cx], false);
                 if (ret != null) this.emptiness[cx] = ret;
             }
-            if (!positions.isEmpty()) {
-                this.engine.processBlockPositionChanges(this.chunks[cx], cx, 0, positions);
+            if (!positions[cx].isEmpty()) {
+                this.engine.processBlockPositionChanges(this.chunks[cx], cx, 0, positions[cx]);
             }
             publish();
         }
-        Arrays.fill(this.pendingSections, null);
-        this.pendingPositions = newPositions();
     }
 
-    void edit(int positions) {
+    /** Returns whether the engine has been told about every block change; late mode holds each batch back one edit. */
+    boolean edit(int positions) {
         final int cx = this.random.nextInt(this.chunks.length);
         for (int n = 0; n < positions; n++) {
             final int x = this.random.nextInt(16), y = 1 + this.random.nextInt(this.sizeY - 2), z = this.random.nextInt(SIZE_Z);
             place(cx << 4 | x, y, z, this.random.nextBoolean() ? Kind.AIR : randomKind());
         }
-        applyEdits();
+        if (!this.late) {
+            applyEdits();
+            return true;
+        }
+        this.edits++;
+        final Boolean[][] sections = takeSections();
+        final IntOpenHashSet[] current = takePositions();
+        if (this.heldPositions != null) process(this.heldSections, this.heldPositions);
+        if (this.edits % 8 != 0) {
+            this.heldSections = sections;
+            this.heldPositions = current;
+            return false;
+        }
+        process(sections, current);
+        this.heldSections = null;
+        this.heldPositions = null;
+        return true;
     }
 
     /** Stands in for {@link SupernovaEngine#setupCaches}, which needs the mixin-applied world and chunks. */
