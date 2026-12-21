@@ -71,6 +71,21 @@ class LightCorrectnessTest {
         }
     }
 
+    @Test
+    void skybaseBelowAPlacedBlockStaysUntinted() {
+        final LightFixture fixture = new LightFixture(EngineKind.SKY, 5);
+        for (int z = 0; z < 16; z++) {
+            for (int x = 0; x < 8; x++) {
+                fixture.place(x, 64, z, STONE);
+            }
+        }
+        fixture.lightChunks();
+        fixture.assertUntinted();
+        fixture.place(12, 40, 8, STONE);
+        fixture.applyEdits();
+        fixture.assertUntinted();
+    }
+
     private static int[] solve(int width, boolean sky, Cell... bottomUp) {
         return ExpectedLightSolver.solve(bottomUp, width, bottomUp.length / width, 1, sky);
     }

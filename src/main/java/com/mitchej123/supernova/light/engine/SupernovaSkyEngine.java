@@ -49,34 +49,27 @@ public class SupernovaSkyEngine extends SupernovaRGBEngine {
             }
             this.setNibbleInCache(chunkX, chunkY, chunkZ, nibR = new SWMRNibbleArray(null, true));
         }
-        this.initNibble(nibR, chunkX, chunkY, chunkZ, extrude);
+        this.initNibble(this.nibbleCache, nibR, chunkX, chunkY, chunkZ, extrude);
 
         final int idx = chunkX + 5 * chunkZ + (5 * 5) * chunkY + this.chunkSectionIndexOffset;
         this.nibbleCacheR[idx] = this.nibbleCache[idx];
 
-        initSkyChannel(this.nibbleCacheG, idx, nibR, initRemovedNibbles);
-        initSkyChannel(this.nibbleCacheB, idx, nibR, initRemovedNibbles);
+        this.initSkyChannel(this.nibbleCacheG, idx, chunkX, chunkY, chunkZ, extrude, initRemovedNibbles);
+        this.initSkyChannel(this.nibbleCacheB, idx, chunkX, chunkY, chunkZ, extrude, initRemovedNibbles);
 
         releasePackedArray(this.packedRGBCache[idx]);
         this.packedRGBCache[idx] = null;
         this.packedCacheDirty[idx] = false;
     }
 
-    /** Mirror R's null/full/zero init state onto a G or B nibble. */
-    private static void initSkyChannel(final SWMRNibbleArray[] cache, final int idx, final SWMRNibbleArray rNibble, final boolean initRemovedNibbles) {
+    private void initSkyChannel(final SWMRNibbleArray[] cache, final int idx, final int chunkX, final int chunkY, final int chunkZ, final boolean extrude,
+            final boolean initRemovedNibbles) {
         SWMRNibbleArray nib = cache[idx];
         if (nib == null) {
             if (!initRemovedNibbles) return;
             cache[idx] = nib = new SWMRNibbleArray(null, true);
         }
-        if (rNibble.isNullNibbleUpdating()) return;
-        nib.setNonNull();
-        // Extruded and zero-init sections leave G/B at zero for the BFS to fill.
-        if (rNibble.isFullUpdating()) {
-            nib.setFull();
-        } else if (rNibble.isZeroUpdating()) {
-            nib.setZero();
-        }
+        this.initNibble(cache, nib, chunkX, chunkY, chunkZ, extrude);
     }
 
     @Override
@@ -93,7 +86,7 @@ public class SupernovaSkyEngine extends SupernovaRGBEngine {
         this.packedCacheDirty[idx] = false;
     }
 
-    private void initNibble(final SWMRNibbleArray currNibble, final int chunkX, final int chunkY, final int chunkZ, final boolean extrude) {
+    private void initNibble(final SWMRNibbleArray[] cache, final SWMRNibbleArray currNibble, final int chunkX, final int chunkY, final int chunkZ, final boolean extrude) {
         if (!currNibble.isNullNibbleUpdating()) {
             return;
         }
@@ -111,15 +104,14 @@ public class SupernovaSkyEngine extends SupernovaRGBEngine {
         }
 
         if (chunkY > lowestY) {
-            final SWMRNibbleArray nibble = this.getNibbleFromCache(chunkX, chunkY, chunkZ);
-            nibble.setNonNull();
-            nibble.setFull();
+            currNibble.setNonNull();
+            currNibble.setFull();
             return;
         }
 
         if (extrude) {
             for (int currY = chunkY + 1; currY <= this.maxLightSection; ++currY) {
-                final SWMRNibbleArray nibble = this.getNibbleFromCache(chunkX, currY, chunkZ);
+                final SWMRNibbleArray nibble = cache[chunkX + 5 * chunkZ + (5 * 5) * currY + this.chunkSectionIndexOffset];
                 if (nibble != null && !nibble.isNullNibbleUpdating()) {
                     currNibble.setNonNull();
                     currNibble.extrudeLower(nibble);

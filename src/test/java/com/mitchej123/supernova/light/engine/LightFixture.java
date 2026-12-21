@@ -271,6 +271,25 @@ final class LightFixture {
         }
     }
 
+    void assertUntinted() {
+        int tinted = 0;
+        String first = null;
+        for (int y = 0; y < this.sizeY; y++) {
+            for (int z = 0; z < SIZE_Z; z++) {
+                for (int x = 0; x < this.sizeX; x++) {
+                    final int got = published(x, y, z);
+                    final int r = PackedColorLight.red(got), g = PackedColorLight.green(got), b = PackedColorLight.blue(got);
+                    if ((r != g || g != b) && tinted++ == 0) {
+                        first = String.format("(%d,%d,%d) got %06X", x, MIN_Y + y, z, got);
+                    }
+                }
+            }
+        }
+        if (tinted != 0) {
+            fail(this.lane + " layout: " + tinted + " tinted cells, first " + first);
+        }
+    }
+
     private int index(int x, int y, int z) {
         return ExpectedLightSolver.index(x, y, z, this.sizeX, SIZE_Z);
     }
