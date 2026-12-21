@@ -19,10 +19,12 @@ class LightCorrectnessTest {
 
         BLOCK_LAMPS(EngineKind.BLOCK, 0, STONE, WHITE_LAMP, ORANGE_LAMP, BLUE_LAMP),
         BLOCK_LEAVES(EngineKind.BLOCK, 0, STONE, FAST_LEAVES, FANCY_LEAVES, WHITE_LAMP, ORANGE_LAMP),
+        BLOCK_WATER(EngineKind.BLOCK, 0, STONE, WATER, WHITE_LAMP, ORANGE_LAMP),
         BLOCK_SHAPES(EngineKind.BLOCK, 0, STONE, BOTTOM_SLAB, TOP_SLAB, STAIRS, WHITE_LAMP, ORANGE_LAMP),
-        BLOCK_EDITS(EngineKind.BLOCK, 40, STONE, FAST_LEAVES, FANCY_LEAVES, WHITE_LAMP),
+        BLOCK_EDITS(EngineKind.BLOCK, 40, STONE, WATER, FAST_LEAVES, FANCY_LEAVES, WHITE_LAMP),
         SKY_STONE(EngineKind.SKY, 0, STONE),
-        SKY_LEAVES(EngineKind.SKY, 0, STONE, FAST_LEAVES),
+        SKY_WATER(EngineKind.SKY, 0, STONE, WATER),
+        SKY_LEAVES(EngineKind.SKY, 0, STONE, FAST_LEAVES, FANCY_LEAVES),
         SKY_SHAPES(EngineKind.SKY, 0, STONE, BOTTOM_SLAB, TOP_SLAB, STAIRS);
 
         private final EngineKind lane;
@@ -62,7 +64,7 @@ class LightCorrectnessTest {
     @Test
     void solverMatchesHandWorkedCases() {
         final Cell air = AIR.cell, stone = STONE.cell, white = WHITE_LAMP.cell, orange = ORANGE_LAMP.cell, topSlab = TOP_SLAB.cell, bottomSlab = BOTTOM_SLAB.cell;
-        final Cell water = new Cell(0, 0x333, 0, false), redGlass = new Cell(0, 0x0FF, 0, true);
+        final Cell water = WATER.cell, redGlass = new Cell(0, 0x0FF, 0, true);
         final Cell lid = new Cell(0, 0, 1 << ExpectedLightSolver.UP, true), tray = new Cell(0, 0, 1 << ExpectedLightSolver.DOWN, true);
         assertArrayEquals(new int[] { 0xF93, 0xE82, 0xD71 }, solve(3, false, orange, air, air), "falloff");
         assertArrayEquals(new int[] { 0xF93, 0xE82, 0xD71 }, ExpectedLightSolver.solve(new Cell[] { orange, air, air }, 1, 1, 3, false), "falloff along z");

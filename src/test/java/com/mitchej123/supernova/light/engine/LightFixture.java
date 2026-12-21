@@ -14,6 +14,7 @@ import net.minecraft.block.Block;
 import net.minecraft.block.BlockLeaves;
 import net.minecraft.block.BlockOldLeaf;
 import net.minecraft.block.BlockStairs;
+import net.minecraft.block.BlockStaticLiquid;
 import net.minecraft.block.BlockWoodSlab;
 import net.minecraft.block.material.Material;
 import net.minecraft.init.Blocks;
@@ -34,6 +35,7 @@ final class LightFixture {
 
         AIR(Blocks.air, 0, new Cell(0, 0, 0, true)),
         STONE(Blocks.stone, 0, new Cell(0, 0xFFF, 0, false)),
+        WATER(register(TestIds.FIXTURE_WATER, BlockStaticLiquid.class, Material.water, 3), 0, new Cell(0, 0x333, 0, false)),
         FAST_LEAVES(register(TestIds.FIXTURE_FAST_LEAVES, BlockOldLeaf.class, Material.leaves, 1), 0, new Cell(0, 0x111, 0, false)),
         FANCY_LEAVES(register(TestIds.FIXTURE_FANCY_LEAVES, BlockOldLeaf.class, Material.leaves, 1), 0, new Cell(0, 0x111, 0, false)),
         BOTTOM_SLAB(register(TestIds.FIXTURE_SLAB, BlockWoodSlab.class, Material.wood, 255), 0, new Cell(0, 0, 0, false)),
@@ -62,7 +64,7 @@ final class LightFixture {
             for (final Kind lamp : new Kind[] { WHITE_LAMP, ORANGE_LAMP, BLUE_LAMP }) {
                 LightColorRegistry.register(lamp.block, unpack(lamp.cell.emission()));
             }
-            for (final Kind filter : new Kind[] { FAST_LEAVES, FANCY_LEAVES }) {
+            for (final Kind filter : new Kind[] { WATER, FAST_LEAVES, FANCY_LEAVES }) {
                 final int f = filter.cell.filter();
                 TranslucencyRegistry.registerTransmittance(filter.block, 15 - (f >> 8), 15 - (f >> 4 & 15), 15 - (f & 15));
             }

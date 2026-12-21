@@ -182,7 +182,8 @@ public final class FaceOcclusion {
                 }
             }
 
-            if (anySidedDifference) {
+            // A block with no solid face is not a shape: marking it would charge water and ice 1 per face instead of their opacity.
+            if (anySidedDifference && (bits0 | bits1) != 0) {
                 if (id >= faceSolidity.length) {
                     final long[][] old = faceSolidity;
                     faceSolidity = new long[Math.max(id + 1, old.length * 2)][];
