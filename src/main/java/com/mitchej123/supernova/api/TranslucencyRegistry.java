@@ -55,6 +55,11 @@ public final class TranslucencyRegistry {
         REGISTRY.putMeta(block, meta, PackedColorLight.pack(15 - r, 15 - g, 15 - b) + 1);
     }
 
+    /** {@code packedTransmittance} is 0x0R0G0B with 15 meaning fully transparent, not an absorption. */
+    public static void registerTransmittance(Block block, int meta, int packedTransmittance) {
+        REGISTRY.putMeta(block, meta, PackedColorLight.transmittanceToAbsorption(packedTransmittance) + 1);
+    }
+
     /**
      * Returns the packed absorption without checking the {@link ColoredTranslucency} interface. For blocks known not to implement it, or when coordinates are
      * unavailable.

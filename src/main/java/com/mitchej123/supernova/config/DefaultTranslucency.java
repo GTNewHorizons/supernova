@@ -1,7 +1,6 @@
 package com.mitchej123.supernova.config;
 
 import com.mitchej123.supernova.api.LightColors;
-import com.mitchej123.supernova.api.PackedColorLight;
 import com.mitchej123.supernova.api.TranslucencyRegistry;
 import net.minecraft.init.Blocks;
 
@@ -14,10 +13,8 @@ public final class DefaultTranslucency {
 
         // Stained glass: per-dye color filter (wool meta order)
         for (int meta = 0; meta < 16; meta++) {
-            int packed = LightColors.BRIGHT_DYE_PALETTE[meta];
-            int r = PackedColorLight.red(packed), g = PackedColorLight.green(packed), b = PackedColorLight.blue(packed);
-            TranslucencyRegistry.registerTransmittance(Blocks.stained_glass, meta, r, g, b);
-            TranslucencyRegistry.registerTransmittance(Blocks.stained_glass_pane, meta, r, g, b);
+            TranslucencyRegistry.registerTransmittance(Blocks.stained_glass, meta, LightColors.BRIGHT_DYE_PALETTE[meta]);
+            TranslucencyRegistry.registerTransmittance(Blocks.stained_glass_pane, meta, LightColors.BRIGHT_DYE_PALETTE[meta]);
         }
 
         // Water/ice: slight uniform attenuation
