@@ -14,6 +14,11 @@ public abstract class SupernovaRGBEngine extends SupernovaEngine {
     protected static final int RGB_DIR_SHIFT = 40;
     protected static final int WHITE = PackedColorLight.pack(15, 15, 15);
     protected static final int MIN_ABSORPTION = PackedColorLight.pack(1, 1, 1);
+
+    /** Spreading only: the direct sky column must read registry filters unfloored, or colored glass roofs would fade with depth. */
+    static int floorAbsorption(int absorption) {
+        return PackedColorLight.packedMax(absorption, MIN_ABSORPTION);
+    }
     private static final byte[] ZERO_BYTES = new byte[SWMRNibbleArray.ARRAY_SIZE];
 
     // nibbleCacheR holds the same objects as nibbleCache, not a copy.
