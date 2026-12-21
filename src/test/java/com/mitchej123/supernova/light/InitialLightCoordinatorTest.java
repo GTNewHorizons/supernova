@@ -9,7 +9,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
+import java.util.EnumMap;
+import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -216,6 +219,37 @@ class InitialLightCoordinatorTest {
             assertEquals(Generation.Result.IGNORED, g.completeEdges(7, SKY));
             g.completePropagation(7, SKY);
             assertEquals(Generation.Result.IGNORED, g.completeEdges(7, SKY), "one lane propagated is not enough to start the edge phase");
+        }
+
+        @Test
+        void concurrentLanesTransitionExactlyOnce() throws Exception {
+            final int[] lanes = { SKY, SKY, BLOCK };
+            final Map<Generation.Result, Integer> expected = Map.of(Generation.Result.WAITING, 1, Generation.Result.IGNORED, 1, Generation.Result.PROPAGATION_DONE, 1);
+            for (int round = 0; round < 200; round++) {
+                final Generation g = bothLanes(21);
+                final Map<Generation.Result, Integer> seen = new EnumMap<>(Generation.Result.class);
+                final CountDownLatch start = new CountDownLatch(1);
+                final Thread[] threads = new Thread[lanes.length];
+                for (int i = 0; i < lanes.length; i++) {
+                    final int lane = lanes[i];
+                    threads[i] = new Thread(() -> {
+                        try {
+                            start.await();
+                        } catch (final InterruptedException e) {
+                            return;
+                        }
+                        final Generation.Result result = g.completePropagation(21, lane);
+                        synchronized (seen) {
+                            seen.merge(result, 1, Integer::sum);
+                        }
+                    });
+                    threads[i].start();
+                }
+                start.countDown();
+                for (final Thread thread : threads) thread.join();
+
+                assertEquals(expected, seen, "round " + round);
+            }
         }
 
         /** Nether/End: no sky lane. */

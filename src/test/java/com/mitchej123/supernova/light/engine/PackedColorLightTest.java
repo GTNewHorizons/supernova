@@ -34,13 +34,18 @@ class PackedColorLightTest {
     };
 
     @Test
-    void anyComponentGreaterDetectsEachChannel() {
-        assertTrue(anyComponentGreater(pack(5, 0, 0), pack(4, 0, 0)));
-        assertTrue(anyComponentGreater(pack(0, 5, 0), pack(0, 4, 0)));
-        assertTrue(anyComponentGreater(pack(0, 0, 5), pack(0, 0, 4)));
-        assertFalse(anyComponentGreater(pack(4, 4, 4), pack(4, 4, 4)));
-        assertFalse(anyComponentGreater(pack(3, 3, 3), pack(4, 4, 4)));
-        assertTrue(anyComponentGreater(pack(5, 3, 3), pack(4, 4, 4)));
+    void comparisonsAndMaxKeepChannelsIndependent() {
+        final int[] samples = { 0, 1, 2, 7, 8, 14, 15 };
+        for (int r1 : samples) for (int g1 : samples) for (int b1 : samples) {
+            final int a = pack(r1, g1, b1);
+            for (int r2 : samples) for (int g2 : samples) for (int b2 : samples) {
+                final int b = pack(r2, g2, b2);
+                final int greater = (r1 > r2 ? RED_MASK : 0) | (g1 > g2 ? GREEN_MASK : 0) | (b1 > b2 ? BLUE_MASK : 0);
+                assertEquals(pack(Math.max(r1, r2), Math.max(g1, g2), Math.max(b1, b2)), packedMax(a, b), () -> "max " + a + ", " + b);
+                assertEquals(greater, channelMaskWhereGt(a, b), () -> "mask " + a + ", " + b);
+                assertEquals(greater != 0, anyComponentGreater(a, b), () -> "any " + a + ", " + b);
+            }
+        }
     }
 
     @Test
@@ -61,31 +66,6 @@ class PackedColorLightTest {
                 assertEquals(expected, red(result), "r: val=" + val + " opacity=" + opacity);
                 assertEquals(expected, green(result), "g: val=" + val + " opacity=" + opacity);
                 assertEquals(expected, blue(result), "b: val=" + val + " opacity=" + opacity);
-            }
-        }
-    }
-
-    @Test
-    void channelMaskWhereGtFlagsGreaterChannels() {
-        // The sweep below never has all channels greater: its G runs opposite to R and B.
-        assertEquals(RED_MASK, channelMaskWhereGt(pack(10, 5, 2), pack(8, 5, 4)), "only R should be greater");
-        assertEquals(ALL_CHANNELS, channelMaskWhereGt(pack(10, 10, 10), pack(5, 5, 5)));
-        assertEquals(0, channelMaskWhereGt(pack(3, 3, 3), pack(5, 5, 5)));
-        assertEquals(0, channelMaskWhereGt(pack(5, 5, 5), pack(5, 5, 5)));
-    }
-
-    @Test
-    void channelMaskWhereGtExhaustive() {
-        for (int a = 0; a <= 15; a++) {
-            for (int b = 0; b <= 15; b++) {
-                int pa = pack(a, 15 - a, a);
-                int pb = pack(b, 15 - b, b);
-                int mask = channelMaskWhereGt(pa, pb);
-                boolean rGt = a > b;
-                boolean gGt = (15 - a) > (15 - b);
-                assertEquals(rGt ? RED_MASK : 0, mask & RED_MASK, "r: a=" + a + " b=" + b);
-                assertEquals(gGt ? GREEN_MASK : 0, mask & GREEN_MASK, "g: a=" + a + " b=" + b);
-                assertEquals(rGt ? BLUE_MASK : 0, mask & BLUE_MASK, "b: a=" + a + " b=" + b);
             }
         }
     }
@@ -166,20 +146,6 @@ class PackedColorLightTest {
         assertTrue(anyNonZero(pack(0, 1, 0)));
         assertTrue(anyNonZero(pack(0, 0, 1)));
         assertTrue(anyNonZero(pack(15, 15, 15)));
-    }
-
-    @Test
-    void packedMaxExhaustive() {
-        for (int a = 0; a <= 15; a++) {
-            for (int b = 0; b <= 15; b++) {
-                int pa = pack(a, 15 - a, a);
-                int pb = pack(b, 15 - b, b);
-                int result = packedMax(pa, pb);
-                assertEquals(Math.max(a, b), red(result), "r: a=" + a + " b=" + b);
-                assertEquals(Math.max(15 - a, 15 - b), green(result), "g: a=" + a + " b=" + b);
-                assertEquals(Math.max(a, b), blue(result), "b: a=" + a + " b=" + b);
-            }
-        }
     }
 
     @Test

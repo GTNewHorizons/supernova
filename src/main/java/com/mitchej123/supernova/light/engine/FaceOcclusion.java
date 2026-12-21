@@ -97,23 +97,24 @@ public final class FaceOcclusion {
 
     public static int getDirectionalAbsorption(final int blockId, final Block block, final int meta, final int rawOpacity, final int axisDir) {
         if (block instanceof FaceLightOcclusion) {
-            return ((FaceLightOcclusion) block).getDirectionalLightAbsorption(meta, AXIS_TO_FORGE[axisDir]);
+            return SupernovaRGBEngine.floorAbsorption(((FaceLightOcclusion) block).getDirectionalLightAbsorption(meta, AXIS_TO_FORGE[axisDir]));
         }
         if (isFaceSolid(faceBits(blockId), meta, axisDir)) {
-            return TranslucencyRegistry.getPackedAbsorptionNoInterface(blockId, block, meta);
+            return SupernovaRGBEngine.floorAbsorption(TranslucencyRegistry.getPackedAbsorptionNoInterface(blockId, block, meta));
         }
         // A non-solid face still decays 1 per channel.
-        return PackedColorLight.pack(1, 1, 1);
+        return SupernovaRGBEngine.MIN_ABSORPTION;
     }
 
     /** Full absorption resolution: cached non-directional > positional interface > sided transparency > registry/vanilla. */
     public static int resolveAbsorption(final IBlockAccess world, final int blockId, final Block block, final int meta, final int dirOrdinal, final int x,
         final int y, final int z) {
         final int cached = TranslucencyRegistry.getPackedAbsorptionCached(blockId, meta);
-        if (cached >= 0) return cached;
+        if (cached >= 0) return SupernovaRGBEngine.floorAbsorption(cached);
 
         if (block instanceof PositionalColoredTranslucency) {
-            return PackedColorLight.transmittanceToAbsorption(((PositionalColoredTranslucency) block).getColoredTransmittance(world, meta, x, y, z));
+            return SupernovaRGBEngine.floorAbsorption(
+                PackedColorLight.transmittanceToAbsorption(((PositionalColoredTranslucency) block).getColoredTransmittance(world, meta, x, y, z)));
         }
 
         final int rawOpacity = block.getLightOpacity();
@@ -121,7 +122,7 @@ public final class FaceOcclusion {
             return getDirectionalAbsorption(blockId, block, meta, rawOpacity, dirOrdinal);
         }
 
-        return TranslucencyRegistry.getPackedAbsorptionNoInterface(blockId, block, meta);
+        return SupernovaRGBEngine.floorAbsorption(TranslucencyRegistry.getPackedAbsorptionNoInterface(blockId, block, meta));
     }
 
     /** Scalar counterpart of resolveAbsorption: vanilla opacity and face checks only, no TranslucencyRegistry. */
@@ -182,7 +183,8 @@ public final class FaceOcclusion {
                 }
             }
 
-            if (anySidedDifference) {
+            // A block with no solid face is not a shape: marking it would charge water and ice 1 per face instead of their opacity.
+            if (anySidedDifference && (bits0 | bits1) != 0) {
                 if (id >= faceSolidity.length) {
                     final long[][] old = faceSolidity;
                     faceSolidity = new long[Math.max(id + 1, old.length * 2)][];

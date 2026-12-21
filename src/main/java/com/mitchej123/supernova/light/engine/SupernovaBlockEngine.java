@@ -186,7 +186,7 @@ public class SupernovaBlockEngine extends SupernovaRGBEngine {
         final int rawOpacity = block.getLightOpacity();
         final boolean isSided = rawOpacity > 1 && FaceOcclusion.hasSidedTransparency(block);
         final int fixedAbsorption = isSided ? 0
-                : TranslucencyRegistry.getPackedAbsorption(this.safeBlockAccess, block, meta, worldX, worldY, worldZ);
+                : floorAbsorption(TranslucencyRegistry.getPackedAbsorption(this.safeBlockAccess, block, meta, worldX, worldY, worldZ));
         final int sectionOffset = this.chunkSectionIndexOffset;
 
         for (final AxisDirection direction : AXIS_DIRECTIONS) {

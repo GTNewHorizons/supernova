@@ -53,3 +53,4 @@ Supernova replaces the vanilla lighting engine, and does so in such a fashion th
 ## Credits
 
 - [Starlight](https://github.com/PaperMC/Starlight) by SpottedLeaf (LGPL-3.0). Architecture and core algorithms (BFS propagation, SWMR nibble arrays, deferred lighting) are derived from Starlight's design.
+- [Pulsar](https://github.com/Sumire-Labs/Pulsar) by Sumire Labs (LGPL-3.0). A 1.12.2 lighting engine derived from Supernova; several fixes and optimizations are ported back from it.
