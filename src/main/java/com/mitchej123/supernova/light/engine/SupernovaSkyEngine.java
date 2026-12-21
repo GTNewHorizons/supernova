@@ -788,10 +788,6 @@ public class SupernovaSkyEngine extends SupernovaRGBEngine {
                 if (currentRGB == 0) {
                     continue;
                 }
-                // WHITE is a sky source: immutable during decrease.
-                if (currentRGB == WHITE) {
-                    continue;
-                }
 
                 final Block block = this.getBlockFast(sectionIndex, offX & 15, offY & 15, offZ & 15);
                 final int destId = this.lastBlockId;

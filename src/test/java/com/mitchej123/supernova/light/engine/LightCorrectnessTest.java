@@ -59,6 +59,18 @@ class LightCorrectnessTest {
         }
     }
 
+    @Test
+    void skyMatchesAfterBlocksPlacedInOpenSky() {
+        final LightFixture fixture = new LightFixture(EngineKind.SKY, 2);
+        fixture.lightChunks();
+        fixture.assertMatches();
+        for (int gap = 1; gap <= 3; gap++) {
+            fixture.place(4 * gap, gap + 1, 8, STONE);
+            fixture.applyEdits();
+            fixture.assertMatches();
+        }
+    }
+
     private static int[] solve(int width, boolean sky, Cell... bottomUp) {
         return ExpectedLightSolver.solve(bottomUp, width, bottomUp.length / width, 1, sky);
     }
