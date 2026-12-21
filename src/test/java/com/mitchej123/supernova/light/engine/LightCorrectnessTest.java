@@ -23,19 +23,26 @@ class LightCorrectnessTest {
         BLOCK_GLASS(EngineKind.BLOCK, 0, STONE, RED_GLASS, WHITE_LAMP, ORANGE_LAMP, BLUE_LAMP),
         BLOCK_SHAPES(EngineKind.BLOCK, 0, STONE, BOTTOM_SLAB, TOP_SLAB, STAIRS, WHITE_LAMP, ORANGE_LAMP),
         BLOCK_EDITS(EngineKind.BLOCK, 40, STONE, WATER, RED_GLASS, FAST_LEAVES, FANCY_LEAVES, WHITE_LAMP),
-        SKY_STONE(EngineKind.SKY, 0, STONE),
-        SKY_WATER(EngineKind.SKY, 0, STONE, WATER),
-        SKY_GLASS(EngineKind.SKY, 0, STONE, RED_GLASS),
-        SKY_LEAVES(EngineKind.SKY, 0, STONE, FAST_LEAVES, FANCY_LEAVES),
-        SKY_SHAPES(EngineKind.SKY, 0, STONE, BOTTOM_SLAB, TOP_SLAB, STAIRS);
+        SKY_STONE(EngineKind.SKY, 40, STONE),
+        SKY_WATER(EngineKind.SKY, 40, STONE, WATER),
+        SKY_GLASS(EngineKind.SKY, 40, STONE, RED_GLASS, TINTED_GLASS),
+        SKY_LEAVES(EngineKind.SKY, 40, STONE, FAST_LEAVES, FANCY_LEAVES),
+        SKY_SHAPES(EngineKind.SKY, 40, STONE, BOTTOM_SLAB, TOP_SLAB, STAIRS),
+        SKY_LATE(EngineKind.SKY, 40, true, STONE, WATER, TINTED_GLASS);
 
         private final EngineKind lane;
         private final int edits;
+        private final boolean late;
         private final Kind[] palette;
 
         Row(EngineKind lane, int edits, Kind... palette) {
+            this(lane, edits, false, palette);
+        }
+
+        Row(EngineKind lane, int edits, boolean late, Kind... palette) {
             this.lane = lane;
             this.edits = edits;
+            this.late = late;
             this.palette = palette;
         }
     }
@@ -49,14 +56,79 @@ class LightCorrectnessTest {
     @EnumSource(Row.class)
     void engineMatchesExpectedLight(Row row) {
         for (int seed = 0; seed < SEEDS; seed++) {
-            final LightFixture fixture = new LightFixture(row.lane, seed, row.palette);
+            final LightFixture fixture = new LightFixture(row.lane, seed, row.late, row.palette);
             fixture.lightChunks();
             fixture.assertMatches();
             for (int edit = 0; edit < row.edits; edit++) {
-                fixture.edit(1 + edit % 4);
-                fixture.assertMatches();
+                if (fixture.edit(1 + edit % 4)) {
+                    fixture.assertMatches();
+                }
             }
         }
+    }
+
+    @Test
+    void skyMatchesAfterBlocksPlacedInOpenSky() {
+        final LightFixture fixture = new LightFixture(EngineKind.SKY, 2);
+        fixture.lightChunks();
+        fixture.assertMatches();
+        for (int gap = 1; gap <= 3; gap++) {
+            fixture.place(4 * gap, gap + 1, 8, STONE);
+            fixture.applyEdits();
+            fixture.assertMatches();
+        }
+    }
+
+    @Test
+    void skybaseBelowAPlacedBlockStaysUntinted() {
+        final LightFixture fixture = new LightFixture(EngineKind.SKY, 5);
+        for (int z = 0; z < 16; z++) {
+            for (int x = 0; x < 8; x++) {
+                fixture.place(x, 64, z, STONE);
+            }
+        }
+        fixture.lightChunks();
+        fixture.assertUntinted();
+        fixture.place(12, 40, 8, STONE);
+        fixture.applyEdits();
+        fixture.assertUntinted();
+    }
+
+    @Test
+    void sealedPitUnderSideLitRoomFillsAndGoesDark() {
+        final LightFixture fixture = new LightFixture(EngineKind.SKY, 2);
+        for (int y = 1; y <= 11; y++) {
+            for (int z = 3; z <= 11; z++) {
+                for (int x = 3; x <= 11; x++) {
+                    fixture.place(x, y, z, STONE);
+                }
+            }
+        }
+        for (int y = 8; y <= 10; y++) {
+            for (int z = 4; z <= 10; z++) {
+                for (int x = 4; x <= 10; x++) {
+                    fixture.place(x, y, z, AIR);
+                }
+            }
+        }
+        for (int y = 1; y <= 6; y++) {
+            for (int z = 6; z <= 8; z++) {
+                for (int x = 6; x <= 8; x++) {
+                    fixture.place(x, y, z, AIR);
+                }
+            }
+        }
+        fixture.place(3, 8, 7, AIR);
+        fixture.place(3, 9, 7, AIR);
+        fixture.lightChunks();
+        fixture.assertMatches();
+        fixture.place(7, 7, 7, AIR);
+        fixture.applyEdits();
+        fixture.assertMatches();
+        fixture.place(3, 8, 7, STONE);
+        fixture.place(3, 9, 7, STONE);
+        fixture.applyEdits();
+        fixture.assertMatches();
     }
 
     private static int[] solve(int width, boolean sky, Cell... bottomUp) {

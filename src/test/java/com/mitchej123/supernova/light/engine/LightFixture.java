@@ -38,6 +38,7 @@ final class LightFixture {
         STONE(Blocks.stone, 0, new Cell(0, 0xFFF, 0, false)),
         WATER(register(TestIds.FIXTURE_WATER, BlockStaticLiquid.class, Material.water, 3), 0, new Cell(0, 0x333, 0, false)),
         RED_GLASS(register(TestIds.FIXTURE_STAINED_GLASS, BlockStainedGlass.class, Material.glass, 0), 14, new Cell(0, 0x0FF, 0, true)),
+        TINTED_GLASS(register(TestIds.FIXTURE_TINTED_GLASS, BlockStainedGlass.class, Material.glass, 0), 0, new Cell(0, 0x055, 0, true)),
         FAST_LEAVES(register(TestIds.FIXTURE_FAST_LEAVES, BlockOldLeaf.class, Material.leaves, 1), 0, new Cell(0, 0x111, 0, false)),
         FANCY_LEAVES(register(TestIds.FIXTURE_FANCY_LEAVES, BlockOldLeaf.class, Material.leaves, 1), 0, new Cell(0, 0x111, 0, false)),
         BOTTOM_SLAB(register(TestIds.FIXTURE_SLAB, BlockWoodSlab.class, Material.wood, 255), 0, new Cell(0, 0, 0, false)),
@@ -66,7 +67,7 @@ final class LightFixture {
             for (final Kind lamp : new Kind[] { WHITE_LAMP, ORANGE_LAMP, BLUE_LAMP }) {
                 LightColorRegistry.register(lamp.block, unpack(lamp.cell.emission()));
             }
-            for (final Kind filter : new Kind[] { WATER, RED_GLASS, FAST_LEAVES, FANCY_LEAVES }) {
+            for (final Kind filter : new Kind[] { WATER, RED_GLASS, TINTED_GLASS, FAST_LEAVES, FANCY_LEAVES }) {
                 final int f = filter.cell.filter();
                 TranslucencyRegistry.registerTransmittance(filter.block, 15 - (f >> 8), 15 - (f >> 4 & 15), 15 - (f & 15));
             }
@@ -85,7 +86,7 @@ final class LightFixture {
         public boolean isOpaqueCube() {return false;}
     }
 
-    private static final int SIZE_Y = 32, SIZE_Z = 16, MIN_SECTION = 4, MIN_Y = MIN_SECTION << 4;
+    private static final int SIZE_Z = 16, MIN_SECTION = 4, MIN_Y = MIN_SECTION << 4;
 
     private final EngineKind lane;
     private final SupernovaRGBEngine engine;
@@ -94,52 +95,98 @@ final class LightFixture {
     private final SWMRNibbleArray[][][] light;
     private final boolean[][] emptiness;
     private final int sizeX;
+    private final int sizeY;
     private final Cell[] cells;
     private final long seed;
     private final Random random;
     private final Kind[] palette;
+    private final boolean late;
+    private final Boolean[][] pendingSections;
+    private IntOpenHashSet[] pendingPositions;
+    private Boolean[][] heldSections;
+    private IntOpenHashSet[] heldPositions;
     private int edits;
 
-    /** Two chunks for block light, to cover a seam; one for sky, whose neighbors would let in light the solver cannot see. */
-    LightFixture(EngineKind lane, long seed, Kind... palette) {
+    private LightFixture(EngineKind lane, int sizeY, long seed, boolean late, Kind[] palette) {
         this.lane = lane;
         this.engine = (SupernovaRGBEngine) lane.create();
         this.chunks = new Chunk[lane == EngineKind.BLOCK ? 2 : 1];
         this.light = new SWMRNibbleArray[this.chunks.length][][];
         this.emptiness = new boolean[this.chunks.length][];
+        this.pendingSections = new Boolean[this.chunks.length][];
+        this.pendingPositions = newPositions();
         this.sizeX = this.chunks.length * 16;
-        this.cells = new Cell[this.sizeX * SIZE_Y * SIZE_Z];
+        this.sizeY = sizeY;
+        this.cells = new Cell[this.sizeX * sizeY * SIZE_Z];
+        Arrays.fill(this.cells, Kind.AIR.cell);
         this.seed = seed;
         this.random = new Random(seed);
         this.palette = palette;
-
+        this.late = late;
         for (int cx = 0; cx < this.chunks.length; cx++) {
             this.chunks[cx] = new Chunk(MCBootstrap.getServerWorld(), cx, 0);
-            for (int sy = MIN_SECTION; sy < MIN_SECTION + SIZE_Y / 16; sy++) {
+        }
+    }
+
+    /** Two chunks for block light, to cover a seam; one for sky, whose neighbors would let in light the solver cannot see. */
+    LightFixture(EngineKind lane, long seed, boolean late, Kind... palette) {
+        this(lane, 32, seed, late, palette);
+        for (int cx = 0; cx < this.chunks.length; cx++) {
+            for (int sy = MIN_SECTION; sy < MIN_SECTION + this.sizeY / 16; sy++) {
                 this.chunks[cx].getBlockStorageArray()[sy] = new TestSection(sy << 4, false);
             }
         }
         // Closed below, and closed above for block light, because the engine lights the sections beyond and the solver does not.
         final Kind top = lane == EngineKind.BLOCK ? Kind.STONE : Kind.AIR;
-        for (int y = 0; y < SIZE_Y; y++) {
+        for (int y = 0; y < this.sizeY; y++) {
             for (int z = 0; z < SIZE_Z; z++) {
                 for (int x = 0; x < this.sizeX; x++) {
                     final boolean filled = this.random.nextInt(8) == 0;
-                    put(x, y, z, y == 0 ? Kind.STONE : y == SIZE_Y - 1 ? top : filled ? randomKind() : Kind.AIR);
+                    place(x, y, z, y == 0 ? Kind.STONE : y == this.sizeY - 1 ? top : filled ? randomKind() : Kind.AIR);
                 }
             }
         }
+    }
+
+    /** A section exists only once something is placed in it. */
+    LightFixture(EngineKind lane, int sections) {
+        this(lane, sections * 16, 0, false, null);
+        for (int z = 0; z < SIZE_Z; z++) {
+            for (int x = 0; x < this.sizeX; x++) {
+                place(x, 0, z, Kind.STONE);
+            }
+        }
+    }
+
+    private IntOpenHashSet[] newPositions() {
+        final IntOpenHashSet[] positions = new IntOpenHashSet[this.chunks.length];
+        for (int cx = 0; cx < positions.length; cx++) {
+            positions[cx] = new IntOpenHashSet();
+        }
+        return positions;
     }
 
     private Kind randomKind() {
         return this.palette[this.random.nextInt(this.palette.length)];
     }
 
-    private void put(int x, int y, int z, Kind kind) {
+    void place(int x, int y, int z, Kind kind) {
+        final int cx = x >> 4, sectionY = (MIN_Y + y) >> 4;
         this.cells[index(x, y, z)] = kind.cell;
-        final ExtendedBlockStorage section = this.chunks[x >> 4].getBlockStorageArray()[(MIN_Y + y) >> 4];
+        final ExtendedBlockStorage[] storage = this.chunks[cx].getBlockStorageArray();
+        ExtendedBlockStorage section = storage[sectionY];
+        final boolean lit = this.light[cx] != null;
+        if (section == null) {
+            if (kind == Kind.AIR) return;
+            storage[sectionY] = section = new TestSection(sectionY << 4, false);
+            if (lit) {
+                if (this.pendingSections[cx] == null) this.pendingSections[cx] = new Boolean[WorldUtil.getTotalSections()];
+                this.pendingSections[cx][sectionY - WorldUtil.getMinSection()] = Boolean.FALSE;
+            }
+        }
         section.func_150818_a(x & 15, y & 15, z, kind.block);
         section.setExtBlockMetadata(x & 15, y & 15, z, kind.meta);
+        if (lit) this.pendingPositions[cx].add(x & 15 | z << 4 | (MIN_Y + y) << 8);
     }
 
     void lightChunks() {
@@ -153,18 +200,62 @@ final class LightFixture {
         }
     }
 
-    void edit(int positions) {
-        final int cx = this.random.nextInt(this.chunks.length);
+    void applyEdits() {
         this.edits++;
-        final IntOpenHashSet changed = new IntOpenHashSet();
-        for (int n = 0; n < positions; n++) {
-            final int x = this.random.nextInt(16), y = 1 + this.random.nextInt(SIZE_Y - 2), z = this.random.nextInt(SIZE_Z);
-            put(cx << 4 | x, y, z, this.random.nextBoolean() ? Kind.AIR : randomKind());
-            changed.add(x | z << 4 | (MIN_Y + y) << 8);
+        process(takeSections(), takePositions());
+    }
+
+    private Boolean[][] takeSections() {
+        final Boolean[][] sections = this.pendingSections.clone();
+        Arrays.fill(this.pendingSections, null);
+        return sections;
+    }
+
+    private IntOpenHashSet[] takePositions() {
+        final IntOpenHashSet[] positions = this.pendingPositions;
+        this.pendingPositions = newPositions();
+        return positions;
+    }
+
+    private void process(Boolean[][] sections, IntOpenHashSet[] positions) {
+        for (int cx = 0; cx < this.chunks.length; cx++) {
+            if (sections[cx] == null && positions[cx].isEmpty()) continue;
+            openCaches(cx);
+            if (sections[cx] != null) {
+                final boolean[] ret = this.engine.handleEmptySectionChanges(this.chunks[cx], sections[cx], false);
+                if (ret != null) this.emptiness[cx] = ret;
+            }
+            if (!positions[cx].isEmpty()) {
+                this.engine.processBlockPositionChanges(this.chunks[cx], cx, 0, positions[cx]);
+            }
+            publish();
         }
-        openCaches(cx);
-        this.engine.processBlockPositionChanges(this.chunks[cx], cx, 0, changed);
-        publish();
+    }
+
+    /** Returns whether the engine has been told about every block change; late mode holds each batch back one edit. */
+    boolean edit(int positions) {
+        final int cx = this.random.nextInt(this.chunks.length);
+        for (int n = 0; n < positions; n++) {
+            final int x = this.random.nextInt(16), y = 1 + this.random.nextInt(this.sizeY - 2), z = this.random.nextInt(SIZE_Z);
+            place(cx << 4 | x, y, z, this.random.nextBoolean() ? Kind.AIR : randomKind());
+        }
+        if (!this.late) {
+            applyEdits();
+            return true;
+        }
+        this.edits++;
+        final Boolean[][] sections = takeSections();
+        final IntOpenHashSet[] current = takePositions();
+        if (this.heldPositions != null) process(this.heldSections, this.heldPositions);
+        if (this.edits % 8 != 0) {
+            this.heldSections = sections;
+            this.heldPositions = current;
+            return false;
+        }
+        process(sections, current);
+        this.heldSections = null;
+        this.heldPositions = null;
+        return true;
     }
 
     /** Stands in for {@link SupernovaEngine#setupCaches}, which needs the mixin-applied world and chunks. */
@@ -194,10 +285,10 @@ final class LightFixture {
     }
 
     void assertMatches() {
-        final int[] expected = ExpectedLightSolver.solve(this.cells, this.sizeX, SIZE_Y, SIZE_Z, this.lane == EngineKind.SKY);
+        final int[] expected = ExpectedLightSolver.solve(this.cells, this.sizeX, this.sizeY, SIZE_Z, this.lane == EngineKind.SKY);
         int wrong = 0;
         String first = null;
-        for (int y = 0; y < SIZE_Y; y++) {
+        for (int y = 0; y < this.sizeY; y++) {
             for (int z = 0; z < SIZE_Z; z++) {
                 for (int x = 0; x < this.sizeX; x++) {
                     final int want = unpack(expected[index(x, y, z)]);
@@ -209,8 +300,27 @@ final class LightFixture {
             }
         }
         if (wrong != 0) {
-            fail(this.lane + " " + Arrays.toString(this.palette) + " seed " + this.seed + (this.edits == 0 ? " initial" : " edit " + this.edits) + ": " + wrong
+            fail(this.lane + " " + (this.palette == null ? "layout" : Arrays.toString(this.palette)) + " seed " + this.seed + (this.edits == 0 ? " initial" : " edit " + this.edits) + ": " + wrong
                 + " wrong cells, first " + first);
+        }
+    }
+
+    void assertUntinted() {
+        int tinted = 0;
+        String first = null;
+        for (int y = 0; y < this.sizeY; y++) {
+            for (int z = 0; z < SIZE_Z; z++) {
+                for (int x = 0; x < this.sizeX; x++) {
+                    final int got = published(x, y, z);
+                    final int r = PackedColorLight.red(got), g = PackedColorLight.green(got), b = PackedColorLight.blue(got);
+                    if ((r != g || g != b) && tinted++ == 0) {
+                        first = String.format("(%d,%d,%d) got %06X", x, MIN_Y + y, z, got);
+                    }
+                }
+            }
+        }
+        if (tinted != 0) {
+            fail(this.lane + " layout: " + tinted + " tinted cells, first " + first);
         }
     }
 
