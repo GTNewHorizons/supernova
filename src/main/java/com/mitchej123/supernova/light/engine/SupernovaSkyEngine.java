@@ -575,6 +575,11 @@ public class SupernovaSkyEngine extends SupernovaRGBEngine {
     }
 
     @Override
+    protected void processBlockPositionChanges(final Chunk chunk, final int chunkX, final int chunkZ, final IntOpenHashSet changedPositions) {
+        this.changes(chunkX, chunkZ, changedPositions);
+    }
+
+    @Override
     protected void propagateBlockChanges(final Chunk atChunk, final int blockX, final int blockY, final int blockZ) {
         final IntOpenHashSet positions = this.singlePosition;
         positions.clear();
@@ -619,6 +624,7 @@ public class SupernovaSkyEngine extends SupernovaRGBEngine {
             final int packed = it.nextInt();
             final int worldY = packed >> 8;
             if (worldY >= minBlockY && worldY <= maxBlockY) {
+                this.lastPositionsProcessed++;
                 this.checkBlock(chunkX << 4 | packed & 15, worldY, chunkZ << 4 | (packed >> 4) & 15);
             }
         }
