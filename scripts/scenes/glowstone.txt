@@ -1,0 +1,10 @@
+# Built late: the chunks around the start are not all loaded at tick 0.
+after 100 fill ~-8 159 ~-8 ~8 159 ~8 minecraft:stone
+after 100 setblock ~-3 159 ~-3 minecraft:glowstone
+after 100 setblock ~3 159 ~-3 minecraft:glowstone
+after 100 setblock ~0 159 ~0 minecraft:glowstone
+after 100 setblock ~-3 159 ~3 minecraft:glowstone
+after 100 setblock ~3 159 ~3 minecraft:glowstone
+# After the first screenshot, and the client first with time to finish: the server's relight replaces the client's chunks.
+after 240 csupernova verify 2
+after 480 supernova verify 2

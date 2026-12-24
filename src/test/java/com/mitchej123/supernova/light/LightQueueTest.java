@@ -2,12 +2,17 @@ package com.mitchej123.supernova.light;
 
 import com.mitchej123.supernova.light.engine.MCBootstrap;
 import com.mitchej123.supernova.util.CoordinateUtils;
+import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import net.minecraft.world.chunk.Chunk;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+import java.util.function.Consumer;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -52,7 +57,7 @@ class LightQueueTest {
     @Test
     void initialLightPriority() {
         queue.queueEdgeCheckAllSections(0, 0);
-        queue.queueChunkLight(1, 1, DUMMY_CHUNK, null, 1L);
+        queue.queueChunkLight(1, 1, DUMMY_CHUNK, 1L);
 
         final ChunkTasks lightTask = queue.removeFirstInitialLightTask();
         assertNotNull(lightTask);
@@ -105,7 +110,7 @@ class LightQueueTest {
 
     @Test
     void removeChunkReturnsQueuedInitialLightTask() {
-        queue.queueChunkLight(0, 0, DUMMY_CHUNK, null, 1L);
+        queue.queueChunkLight(0, 0, DUMMY_CHUNK, 1L);
 
         final ChunkTasks removed = queue.removeChunk(0, 0);
         assertNotNull(removed);
@@ -143,8 +148,8 @@ class LightQueueTest {
 
     @Test
     void olderGenerationDoesNotOverwriteNewer() {
-        queue.queueChunkLight(0, 0, DUMMY_CHUNK, null, 5L);
-        queue.queueChunkLight(0, 0, DUMMY_CHUNK, null, 3L);
+        queue.queueChunkLight(0, 0, DUMMY_CHUNK, 5L);
+        queue.queueChunkLight(0, 0, DUMMY_CHUNK, 3L);
 
         final ChunkTasks task = queue.removeFirstInitialLightTask();
         assertEquals(5L, task.lightGeneration, "a stale relight must not clobber the live one");
@@ -152,10 +157,10 @@ class LightQueueTest {
 
     @Test
     void newPropagationSupersedesAQueuedEdgePass() {
-        queue.queueChunkLight(0, 0, DUMMY_CHUNK, null, 1L);
+        queue.queueChunkLight(0, 0, DUMMY_CHUNK, 1L);
         queue.removeFirstInitialLightTask();
         queue.queueInitialLightEdges(0, 0, 1L, 0);
-        queue.queueChunkLight(0, 0, DUMMY_CHUNK, null, 2L);
+        queue.queueChunkLight(0, 0, DUMMY_CHUNK, 2L);
 
         final ChunkTasks task = queue.removeFirstInitialLightTask();
         assertEquals(2L, task.lightGeneration);
@@ -164,11 +169,11 @@ class LightQueueTest {
 
     @Test
     void requeueIncrementsAttempts() {
-        queue.requeueChunkLight(0, 0, DUMMY_CHUNK, null, 1L, 0);
+        queue.requeueChunkLight(0, 0, DUMMY_CHUNK, 1L, 0);
         ChunkTasks task = queue.removeFirstInitialLightTask();
         assertEquals(1, task.attempts);
 
-        queue.requeueChunkLight(0, 0, DUMMY_CHUNK, null, 1L, 2);
+        queue.requeueChunkLight(0, 0, DUMMY_CHUNK, 1L, 2);
         task = queue.removeFirstInitialLightTask();
         assertEquals(3, task.attempts);
     }
@@ -176,7 +181,7 @@ class LightQueueTest {
     @Test
     void mixedTaskCoalescing() {
         queue.queueBlockChange(5, 64, 7);
-        queue.queueChunkLight(0, 0, DUMMY_CHUNK, null, 1L);
+        queue.queueChunkLight(0, 0, DUMMY_CHUNK, 1L);
         queue.queueEdgeCheckAllSections(0, 0);
 
         assertEquals(1, queue.size());
@@ -190,13 +195,13 @@ class LightQueueTest {
     void hasInitialLightTaskTracksQueuedTasksOnly() {
         assertFalse(queue.hasInitialLightTask());
 
-        queue.queueChunkLight(0, 0, DUMMY_CHUNK, null, 1L);
+        queue.queueChunkLight(0, 0, DUMMY_CHUNK, 1L);
         assertTrue(queue.hasInitialLightTask());
 
         assertNotNull(queue.removeFirstInitialLightTask());
         assertFalse(queue.hasInitialLightTask(), "a dequeued task is no longer queued work");
 
-        queue.queueChunkLight(1, 1, DUMMY_CHUNK, null, 2L);
+        queue.queueChunkLight(1, 1, DUMMY_CHUNK, 2L);
         assertTrue(queue.hasInitialLightTask());
         assertNotNull(queue.removeChunk(1, 1));
         assertFalse(queue.hasInitialLightTask(), "an unload drops the queued initial light");
@@ -205,7 +210,7 @@ class LightQueueTest {
     @Test
     void removingAMergedTaskClearsBothCounters() {
         queue.queueBlockChange(5, 64, 7);
-        queue.queueChunkLight(0, 0, DUMMY_CHUNK, null, 1L);
+        queue.queueChunkLight(0, 0, DUMMY_CHUNK, 1L);
         assertEquals(1, queue.size());
 
         final ChunkTasks task = queue.removeFirstBlockChangeTask();
@@ -216,5 +221,78 @@ class LightQueueTest {
         assertNull(queue.removeFirstInitialLightTask());
         assertNull(queue.removeFirstBlockChangeTask());
         assertTrue(queue.isEmpty());
+    }
+
+    @Test
+    void queuedRestoredEdgesDoNotBlockAnUnload() {
+        final long key = CoordinateUtils.getChunkKey(0, 0);
+        queue.queueRestoredEdges(0, 0);
+        queue.queueRestoredEdges(0, 0);
+
+        assertNull(queue.pendingWorkFuture(key));
+        assertNotNull(queue.restoredEdgesFuture(key));
+        assertTrue(queue.hasPendingWork(0, 0));
+        assertFalse(queue.isEmpty());
+
+        final ChunkTasks task = queue.removeFirstTask();
+        assertNotNull(task.queuedEdgeChecks);
+        assertNotNull(queue.pendingWorkFuture(key), "running work counts");
+        queue.completeTask(task);
+    }
+
+    @Test
+    void anyOtherWorkMakesARestoredTaskCount() {
+        final List<Consumer<LightQueue>> others = List.of(
+            q -> q.queueBlockChange(1, 64, 1),
+            q -> q.queueSectionChange(0, 1, 0, false),
+            q -> q.queueChunkLight(0, 0, DUMMY_CHUNK, 1L),
+            q -> q.requeueChunkLight(0, 0, DUMMY_CHUNK, 1L, 0),
+            q -> q.queueInitialLightEdges(0, 0, 1L, 0),
+            q -> q.queueEdgeCheckAllSections(0, 0),
+            q -> q.queueChanges(0, 0, new IntOpenHashSet(new int[] { 1 }), null));
+        for (int i = 0; i < others.size(); ++i) {
+            final LightQueue q = new LightQueue();
+            q.queueRestoredEdges(0, 0);
+            others.get(i).accept(q);
+            assertNotNull(q.pendingWorkFuture(CoordinateUtils.getChunkKey(0, 0)), "method " + i);
+        }
+    }
+
+    @Test
+    void restoredEdgesDoNotHideEarlierWork() {
+        queue.queueBlockChange(1, 64, 1);
+        queue.queueRestoredEdges(0, 0);
+
+        final long key = CoordinateUtils.getChunkKey(0, 0);
+        assertNotNull(queue.pendingWorkFuture(key));
+        assertNull(queue.restoredEdgesFuture(key));
+    }
+
+    @Test
+    void queuedChangesTakeBlockChangePriorityOnce() {
+        queue.queueEdgeCheckAllSections(1, 1);
+        queue.queueInitialLightEdges(0, 0, 1L, 0);
+        queue.queueChanges(0, 0, new IntOpenHashSet(new int[] { 1 }), null);
+        queue.queueChanges(0, 0, new IntOpenHashSet(new int[] { 2 }), null);
+
+        final ChunkTasks task = queue.removeFirstBlockChangeTask();
+        assertEquals(CoordinateUtils.getChunkKey(0, 0), task.chunkCoordinate);
+        assertEquals(2, task.changedPositions.size());
+        assertNull(queue.removeFirstBlockChangeTask());
+    }
+
+    @Test
+    void aSwapMayBeMisreadOnlyWhileATaskNearItRuns() {
+        final LightQueue queue = new LightQueue();
+        queue.queueBlockChange(5, 64, 5);
+        assertFalse(queue.isReadingNear(0, 0), "queued work reads later");
+        final ChunkTasks task = queue.removeFirstTask();
+        assertTrue(queue.isReadingNear(0, 0));
+        assertTrue(queue.isReadingNear(-1, 1));
+        assertFalse(queue.isReadingNear(2, 0));
+        final int before = queue.finishedTasks();
+        queue.completeTask(task);
+        assertFalse(queue.isReadingNear(0, 0));
+        assertNotEquals(before, queue.finishedTasks());
     }
 }

@@ -34,6 +34,22 @@ public final class LightRegistries {
         return blockId >= 0 && META_AFFECTS_LIGHT.get(blockId);
     }
 
+    public static boolean changesLight(final int oldId, final int oldMeta, final int newId, final int newMeta) {
+        if (LightColorRegistry.isPositional(oldId) || LightColorRegistry.isPositional(newId)) return true;
+        if (oldId == newId && oldMeta == newMeta) return false;
+        final int absorption = TranslucencyRegistry.getPackedAbsorptionCached(oldId, oldMeta);
+        if (absorption == -1 || absorption != TranslucencyRegistry.getPackedAbsorptionCached(newId, newMeta)) return true;
+        final Block oldBlock = Block.getBlockById(oldId);
+        final Block newBlock = Block.getBlockById(newId);
+        return oldBlock.getLightOpacity() != newBlock.getLightOpacity() || oldBlock.getLightValue() != newBlock.getLightValue()
+            || LightColorRegistry.getPackedEmissionCached(oldId, oldMeta) != LightColorRegistry.getPackedEmissionCached(newId, newMeta)
+            || tintsDirectSky(oldId, oldBlock) != tintsDirectSky(newId, newBlock);
+    }
+
+    private static boolean tintsDirectSky(final int blockId, final Block block) {
+        return block instanceof ColoredTranslucency || TranslucencyRegistry.hasExplicitEntry(blockId);
+    }
+
     @SuppressWarnings("unchecked")
     private static void rebuildMetaAffectsLight() {
         final BitSet set = new BitSet();
@@ -43,7 +59,7 @@ public final class LightRegistries {
             // Meta-sensitive, not merely registered: flowing lava and fire rewrite meta every tick behind static light, and fluids hold wildcard entries.
             if (LightColorRegistry.isMetaSensitive(id) || TranslucencyRegistry.isMetaSensitive(id)
                 || block instanceof ColoredLightSource || block instanceof ColoredTranslucency
-                || FaceOcclusion.hasSidedTransparency(id)) {
+                || FaceOcclusion.hasSidedTransparency(id) || LightColorRegistry.isPositional(id)) {
                 set.set(id);
             }
         }

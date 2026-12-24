@@ -64,6 +64,7 @@ public class SupernovaSkyEngine extends SupernovaRGBEngine {
         if (isInitialised(this.nibbleCacheR[idx]) && isInitialised(this.nibbleCacheG[idx]) && isInitialised(this.nibbleCacheB[idx])) {
             return;
         }
+        this.touch(idx);
         SWMRNibbleArray nibR = this.getNibbleFromCache(chunkX, chunkY, chunkZ);
         if (nibR == null) {
             if (!initRemovedNibbles) {
@@ -72,9 +73,7 @@ public class SupernovaSkyEngine extends SupernovaRGBEngine {
             this.setNibbleInCache(chunkX, chunkY, chunkZ, nibR = new SWMRNibbleArray(null, true));
         }
         this.unpackDirtySection(idx);
-        this.initNibble(this.nibbleCache, nibR, chunkX, chunkY, chunkZ, extrude);
-
-        this.nibbleCacheR[idx] = this.nibbleCache[idx];
+        this.initSkyNibble(this.nibbleCache, nibR, chunkX, chunkY, chunkZ, extrude);
 
         this.initSkyChannel(this.nibbleCacheG, idx, chunkX, chunkY, chunkZ, extrude, initRemovedNibbles);
         this.initSkyChannel(this.nibbleCacheB, idx, chunkX, chunkY, chunkZ, extrude, initRemovedNibbles);
@@ -95,12 +94,13 @@ public class SupernovaSkyEngine extends SupernovaRGBEngine {
             if (!initRemovedNibbles) return;
             cache[idx] = nib = new SWMRNibbleArray(null, true);
         }
-        this.initNibble(cache, nib, chunkX, chunkY, chunkZ, extrude);
+        this.initSkyNibble(cache, nib, chunkX, chunkY, chunkZ, extrude);
     }
 
     @Override
     protected void setNibbleNull(final int chunkX, final int chunkY, final int chunkZ) {
         final int idx = chunkX + 5 * chunkZ + (5 * 5) * chunkY + this.chunkSectionIndexOffset;
+        this.touch(idx);
         final SWMRNibbleArray nibR = this.nibbleCache[idx];
         if (nibR != null) nibR.setNull();
         final SWMRNibbleArray nibG = this.nibbleCacheG[idx];
@@ -112,45 +112,6 @@ public class SupernovaSkyEngine extends SupernovaRGBEngine {
         this.packedCacheDirty[idx] = false;
     }
 
-    private void initNibble(final SWMRNibbleArray[] cache, final SWMRNibbleArray currNibble, final int chunkX, final int chunkY, final int chunkZ, final boolean extrude) {
-        if (!currNibble.isNullNibbleUpdating()) {
-            return;
-        }
-
-        final boolean[] emptinessMap = this.getEmptinessMap(chunkX, chunkZ);
-
-        int lowestY = this.minLightSection - 1;
-        for (int currY = this.maxSection; currY >= this.minSection; --currY) {
-            if (emptinessMap == null) {
-                final ExtendedBlockStorage current = this.getChunkSection(chunkX, currY, chunkZ);
-                if (current == null || ((ExtendedSection) current).supernova$hasNoBlocks()) continue;
-            } else if (emptinessMap[currY - this.minSection]) continue;
-            lowestY = currY;
-            break;
-        }
-
-        if (chunkY > lowestY) {
-            currNibble.setNonNull();
-            currNibble.setFull();
-            return;
-        }
-
-        if (extrude) {
-            for (int currY = chunkY + 1; currY <= this.maxLightSection; ++currY) {
-                final int aboveIdx = chunkX + 5 * chunkZ + (5 * 5) * currY + this.chunkSectionIndexOffset;
-                final SWMRNibbleArray nibble = cache[aboveIdx];
-                if (nibble != null && !nibble.isNullNibbleUpdating()) {
-                    this.unpackDirtySection(aboveIdx);
-                    currNibble.setNonNull();
-                    currNibble.extrudeLower(nibble);
-                    break;
-                }
-            }
-        } else {
-            currNibble.setNonNull();
-        }
-    }
-
     @Override
     protected void saveChannelNibbles(final SupernovaChunk chunk, final SWMRNibbleArray[] g, final SWMRNibbleArray[] b) {
         chunk.setSkyNibblesG(g);
@@ -159,7 +120,6 @@ public class SupernovaSkyEngine extends SupernovaRGBEngine {
 
     @Override
     protected void loadChannelNibbles(final SupernovaChunk chunk, final int cx, final int cz) {
-        setChannelNibblesForChunkInCache(this.nibbleCacheR, cx, cz, chunk.getSkyNibblesR());
         setChannelNibblesForChunkInCache(this.nibbleCacheG, cx, cz, chunk.getSkyNibblesG());
         setChannelNibblesForChunkInCache(this.nibbleCacheB, cx, cz, chunk.getSkyNibblesB());
     }
@@ -171,7 +131,7 @@ public class SupernovaSkyEngine extends SupernovaRGBEngine {
         synchronized (section) {
             final boolean nonTrivial;
             if (nibR == null || nibR.isNullNibbleVisible()) {
-                java.util.Arrays.fill(vanilla.data, minByte, maxByte + 1, (byte) 0xFF);
+                Arrays.fill(vanilla.data, minByte, maxByte + 1, (byte) 0xFF);
                 nonTrivial = false;
             } else {
                 nonTrivial = ChunkLightHelper.maxIntoVanilla(vanilla, nibR.getVisibleData(), ChunkLightHelper.visibleData(nibG), ChunkLightHelper.visibleData(nibB), minByte, maxByte, 0xFF);
@@ -210,7 +170,6 @@ public class SupernovaSkyEngine extends SupernovaRGBEngine {
             final SWMRNibbleArray nibble = this.nibbleCache[index];
             if (nibble != null && nibble.isNullNibbleUpdating()) {
                 this.nibbleCache[index] = null;
-                this.nibbleCacheR[index] = null;
                 nibble.updateVisible();
                 releasePackedArray(this.packedRGBCache[index]);
                 this.packedRGBCache[index] = null;
@@ -380,19 +339,6 @@ public class SupernovaSkyEngine extends SupernovaRGBEngine {
     }
 
     @Override
-    protected void checkChunkEdges(final Chunk chunk, final int fromSection, final int toSection) {
-        Arrays.fill(this.nullPropagationCheckCache, false);
-        this.invalidateProfiles();
-        this.rewriteNibbleCacheForSkylight();
-        final int chunkX = chunk.xPosition;
-        final int chunkZ = chunk.zPosition;
-        for (int y = toSection; y >= fromSection; --y) {
-            this.checkNullSection(chunkX, y, chunkZ, true);
-        }
-        super.checkChunkEdges(chunk, fromSection, toSection);
-    }
-
-    @Override
     protected void prepareBatchedEdgeChecks(final int chunkX, final int chunkZ) {
         Arrays.fill(this.nullPropagationCheckCache, false);
         this.invalidateProfiles();
@@ -449,7 +395,6 @@ public class SupernovaSkyEngine extends SupernovaRGBEngine {
             int centerDelayedChecks = 0;
             int neighbourDelayedChecks = 0;
             int blocksTrivial = 0;
-            int blocksConsistency = 0;
             int blocksRecalc = 0;
             int blocksMismatch = 0;
             for (int currY = chunkY << 4, maxY = currY | 15; currY <= maxY; ++currY) {
@@ -472,14 +417,6 @@ public class SupernovaSkyEngine extends SupernovaRGBEngine {
                         continue;
                     }
 
-                    // Neither attenuated side can exceed the other on any channel, so the edge is provably consistent.
-                    final int attN = PackedColorLight.packedSubRGB(neighbourLevel, MIN_ABSORPTION);
-                    final int attC = PackedColorLight.packedSubRGB(currentLevel, MIN_ABSORPTION);
-                    if (!PackedColorLight.anyComponentGreater(attN, currentLevel) && !PackedColorLight.anyComponentGreater(attC, neighbourLevel)) {
-                        blocksConsistency++;
-                        continue;
-                    }
-
                     blocksRecalc += 2;
                     if (this.calculateLightValue(currX, currY, currZ, currentLevel) != currentLevel) {
                         this.chunkCheckDelayedUpdatesCenter[centerDelayedChecks++] = currentIndex;
@@ -495,7 +432,6 @@ public class SupernovaSkyEngine extends SupernovaRGBEngine {
             if (s != null) {
                 s.edgeBlocksTotal.addAndGet(256);
                 s.edgeBlocksSkippedTrivial.addAndGet(blocksTrivial);
-                s.edgeBlocksSkippedConsistency.addAndGet(blocksConsistency);
                 s.edgeBlocksRecalculated.addAndGet(blocksRecalc);
                 s.edgeBlocksMismatched.addAndGet(blocksMismatch);
             }
@@ -540,6 +476,7 @@ public class SupernovaSkyEngine extends SupernovaRGBEngine {
 
     @Override
     protected int calculateLightValue(final int worldX, final int worldY, final int worldZ, final int expect) {
+        if (expect == WHITE) return WHITE;
         int level = expect & fullMask(expect) | this.tintedDirectAt(worldX, worldY, worldZ);
         if (level == WHITE || PackedColorLight.anyComponentGreater(level, expect)) {
             return level;
@@ -547,11 +484,14 @@ public class SupernovaSkyEngine extends SupernovaRGBEngine {
 
         final int sectionOffset = this.chunkSectionIndexOffset;
         final Block centerBlock = this.getBlock(worldX, worldY, worldZ);
-        final int rawOpacity = centerBlock.getLightOpacity();
+        final int centerId = this.lastBlockId;
         final int meta = this.getBlockMeta(worldX, worldY, worldZ);
-        final boolean isSided = rawOpacity > 1 && FaceOcclusion.hasSidedTransparency(centerBlock);
+        final int cachedAbsorption = TranslucencyRegistry.getPackedAbsorptionCached(centerId, meta);
+        final int rawOpacity = cachedAbsorption < 0 ? centerBlock.getLightOpacity() : 0;
+        final boolean isSided = rawOpacity > 1 && FaceOcclusion.hasSidedTransparency(centerId);
         final int fixedAbsorption = isSided ? 0
-                : floorAbsorption(TranslucencyRegistry.getPackedAbsorption(this.safeBlockAccess, centerBlock, meta, worldX, worldY, worldZ));
+                : floorAbsorption(cachedAbsorption >= 0 ? cachedAbsorption
+                        : TranslucencyRegistry.getPackedAbsorption(this.safeBlockAccess, centerBlock, meta, worldX, worldY, worldZ));
 
         for (final AxisDirection direction : AXIS_DIRECTIONS) {
             final int offX = worldX + direction.x;
@@ -562,8 +502,9 @@ public class SupernovaSkyEngine extends SupernovaRGBEngine {
             final int localIndex = (offX & 15) | ((offZ & 15) << 4) | ((offY & 15) << 8);
 
             final int neighbourRGB = this.getLightLevel(sectionIndex, localIndex);
-            final int absorption = isSided ? FaceOcclusion.getDirectionalAbsorption(centerBlock, meta, rawOpacity, direction.ordinal()) : fixedAbsorption;
+            final int absorption = isSided ? FaceOcclusion.getDirectionalAbsorption(centerId, centerBlock, meta, rawOpacity, direction.ordinal()) : fixedAbsorption;
             final int attenuated = PackedColorLight.packedSubRGB(neighbourRGB, absorption);
+            if (!PackedColorLight.anyComponentGreater(attenuated, level) || this.isSourceFaceClosed(offX, offY, offZ, direction.oppositeOrdinal)) continue;
             level = PackedColorLight.packedMax(attenuated, level);
 
             if (PackedColorLight.anyComponentGreater(level, expect)) {
@@ -654,10 +595,23 @@ public class SupernovaSkyEngine extends SupernovaRGBEngine {
         }
     }
 
+    private int whiteStop(final int worldX, final int worldZ) {
+        final int slot = this.profileSlot(worldX, worldZ);
+        return this.profileLength[slot] == 0 ? Integer.MIN_VALUE : this.profilePool[this.profileOffset[slot]];
+    }
+
     private void direct(final int worldX, final int startY, final int worldZ, final boolean extrudeInitialised, final boolean delayLightSet) {
         final int slot = this.profileSlot(worldX, worldZ);
         if (slot < 0) {
             return;
+        }
+        int stopBelow = Integer.MAX_VALUE, stopEast = Integer.MAX_VALUE, stopWest = Integer.MAX_VALUE, stopSouth = Integer.MAX_VALUE, stopNorth = Integer.MAX_VALUE;
+        if (!delayLightSet) {
+            stopBelow = this.whiteStop(worldX, worldZ);
+            if ((worldX & 15) != 15) stopEast = this.whiteStop(worldX + 1, worldZ);
+            if ((worldX & 15) != 0) stopWest = this.whiteStop(worldX - 1, worldZ);
+            if ((worldZ & 15) != 15) stopSouth = this.whiteStop(worldX, worldZ + 1);
+            if ((worldZ & 15) != 0) stopNorth = this.whiteStop(worldX, worldZ - 1);
         }
         final int[] profile = this.profilePool;
         final int end = this.profileOffset[slot] + this.profileLength[slot];
@@ -689,12 +643,22 @@ public class SupernovaSkyEngine extends SupernovaRGBEngine {
             }
 
             final int sectionIndex = (worldX >> 4) + 5 * (worldZ >> 4) + (5 * 5) * (y >> 4) + this.chunkSectionIndexOffset;
+            long directions = propagateDirection;
+            if (value == WHITE) {
+                if (y > stopEast) directions &= AxisDirection.POSITIVE_X.everythingButThisDirection;
+                if (y > stopWest) directions &= AxisDirection.NEGATIVE_X.everythingButThisDirection;
+                if (y > stopSouth) directions &= AxisDirection.POSITIVE_Z.everythingButThisDirection;
+                if (y > stopNorth) directions &= AxisDirection.NEGATIVE_Z.everythingButThisDirection;
+                if (y - 1 > stopBelow) directions &= AxisDirection.NEGATIVE_Y.everythingButThisDirection;
+            }
             final int queued = this.increaseQueueInitialLength;
-            this.appendToIncreaseQueue(encodeCoords(worldX, worldZ, y, encodeOffset)
-                    | PackedColorLightQueue.encodeQueuePackedRGB(value)
-                    | (propagateDirection << RGB_DIR_SHIFT)
-                    | writeFlag
-                    | (sided ? sidedFlag(this.getBlockIdFast(sectionIndex, worldX & 15, y & 15, worldZ & 15)) : 0L));
+            if (directions != 0L) {
+                this.appendToIncreaseQueue(encodeCoords(worldX, worldZ, y, encodeOffset)
+                        | PackedColorLightQueue.encodeQueuePackedRGB(value)
+                        | (directions << RGB_DIR_SHIFT)
+                        | writeFlag
+                        | (sided ? sidedFlag(this.getBlockIdFast(sectionIndex, worldX & 15, y & 15, worldZ & 15)) : 0L));
+            }
 
             if (this.nibbleCacheR[sectionIndex] == null) {
                 if (this.increaseQueueInitialLength != queued) {
@@ -758,7 +722,7 @@ public class SupernovaSkyEngine extends SupernovaRGBEngine {
     }
 
     @Override
-    protected void lightChunk(final Chunk chunk, final boolean needsEdgeChecks) {
+    protected void lightChunk(final Chunk chunk) {
         this.rewriteNibbleCacheForSkylight();
         Arrays.fill(this.nullPropagationCheckCache, false);
         this.invalidateProfiles();
@@ -820,19 +784,11 @@ public class SupernovaSkyEngine extends SupernovaRGBEngine {
             }
         }
 
-        if (needsEdgeChecks) {
-            this.performLightIncrease();
-            for (int y = highestNonEmptySection; y >= this.minLightSection; --y) {
-                this.checkNullSection(chunkX, y, chunkZ, false);
-            }
-            super.checkChunkEdges(chunk, this.minLightSection, highestNonEmptySection);
-        } else {
-            for (int y = highestNonEmptySection; y >= this.minLightSection; --y) {
-                this.checkNullSection(chunkX, y, chunkZ, false);
-            }
-            this.propagateNeighbourLevels(chunk, this.minLightSection, highestNonEmptySection);
-            this.performLightIncrease();
+        for (int y = highestNonEmptySection; y >= this.minLightSection; --y) {
+            this.checkNullSection(chunkX, y, chunkZ, false);
         }
+        this.propagateNeighbourLevels(chunk, this.minLightSection, highestNonEmptySection);
+        this.performLightIncrease();
     }
 
     @Override
@@ -928,11 +884,9 @@ public class SupernovaSkyEngine extends SupernovaRGBEngine {
     @Override
     protected void performLightDecrease() {
         long[] queue = this.decreaseQueue;
-        long[] increaseQueue = this.increaseQueue;
         int queueReadIndex = 0;
         int queueLength = this.decreaseQueueInitialLength;
         this.decreaseQueueInitialLength = 0;
-        int increaseQueueLength = this.increaseQueueInitialLength;
         final int decodeOffsetX = -this.encodeOffsetX;
         final int decodeOffsetY = -this.encodeOffsetY;
         final int decodeOffsetZ = -this.encodeOffsetZ;
@@ -987,18 +941,11 @@ public class SupernovaSkyEngine extends SupernovaRGBEngine {
 
                 if (keptMask == PackedColorLight.ALL_CHANNELS) {
                     // Every channel has another source: re-propagate with RECHECK.
-                    if (increaseQueueLength >= increaseQueue.length) {
-                        if (increaseQueue.length >= MAX_QUEUE_SIZE) {
-                            this.queueOverflowed = true;
-                            continue;
-                        }
-                        increaseQueue = this.resizeIncreaseQueue();
-                    }
-                    increaseQueue[increaseQueueLength++] = encodeCoords(offX, offZ, offY, encodeOffset)
+                    this.appendToIncreaseQueue(encodeCoords(offX, offZ, offY, encodeOffset)
                             | PackedColorLightQueue.encodeQueuePackedRGB(currentRGB)
                             | (((long) ALL_DIRECTIONS_BITSET) << RGB_DIR_SHIFT)
                             | FLAG_RECHECK_LEVEL
-                            | sFlag;
+                            | sFlag);
                     continue;
                 }
 
@@ -1009,20 +956,21 @@ public class SupernovaSkyEngine extends SupernovaRGBEngine {
                 }
 
                 // A tinted direct cell is below 15, so the kept mask alone would not keep it lit.
-                final int seedRGB = PackedColorLight.packedMax(keptRGB, this.tintedDirectAt(offX, offY, offZ));
-                if (seedRGB != 0) {
-                    if (increaseQueueLength >= increaseQueue.length) {
-                        if (increaseQueue.length >= MAX_QUEUE_SIZE) {
-                            this.queueOverflowed = true;
-                            continue;
-                        }
-                        increaseQueue = this.resizeIncreaseQueue();
-                    }
-                    increaseQueue[increaseQueueLength++] = encodeCoords(offX, offZ, offY, encodeOffset)
-                            | PackedColorLightQueue.encodeQueuePackedRGB(seedRGB)
+                final int directRGB = this.tintedDirectAt(offX, offY, offZ);
+                // Separate entries: the kept light may still prove stale, the direct light may not.
+                if (keptRGB != 0) {
+                    this.appendToIncreaseQueue(encodeCoords(offX, offZ, offY, encodeOffset)
+                            | PackedColorLightQueue.encodeQueuePackedRGB(keptRGB)
                             | (((long) ALL_DIRECTIONS_BITSET) << RGB_DIR_SHIFT)
-                            | (seedRGB == keptRGB ? FLAG_RECHECK_LEVEL : FLAG_WRITE_LEVEL)
-                            | sFlag;
+                            | FLAG_RECHECK_LEVEL
+                            | sFlag);
+                }
+                if (PackedColorLight.anyComponentGreater(directRGB, keptRGB)) {
+                    this.appendToIncreaseQueue(encodeCoords(offX, offZ, offY, encodeOffset)
+                            | PackedColorLightQueue.encodeQueuePackedRGB(directRGB)
+                            | (((long) ALL_DIRECTIONS_BITSET) << RGB_DIR_SHIFT)
+                            | FLAG_WRITE_LEVEL
+                            | sFlag);
                 }
 
                 // channelPresenceMask stops re-propagating channels a prior visit from another direction already zeroed.
@@ -1045,7 +993,6 @@ public class SupernovaSkyEngine extends SupernovaRGBEngine {
         }
 
         this.lastBfsDecreaseTotal += queueLength;
-        this.increaseQueueInitialLength = increaseQueueLength;
         this.performLightIncrease();
     }
 

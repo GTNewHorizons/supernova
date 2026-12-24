@@ -93,7 +93,7 @@ public abstract class MixinChunk implements SupernovaChunk {
             ChunkLightHelper.importVanillaBlock(this.supernova$blockNibblesR, null, null, this.storageArrays);
         }
 
-        final boolean hasBlockData = ChunkLightHelper.hasSavedBlockData(this.supernova$blockNibblesR, this.storageArrays);
+        boolean hasLightData = ChunkLightHelper.hasSavedBlockData(this.supernova$blockNibblesR, this.storageArrays);
 
         if (this.worldObj != null) {
             final WorldLightManager iface = ((SupernovaWorld) this.worldObj).supernova$getLightManager();
@@ -101,14 +101,18 @@ public abstract class MixinChunk implements SupernovaChunk {
                 // Registered in the SnapshotChunkMap the light workers read (both client and server).
                 iface.registerChunk((Chunk) (Object) this);
 
-                if (hasBlockData) {
+                // Each light type is saved separately and can be skipped while light work runs, so one may be missing.
+                if (!this.worldObj.isRemote && SupernovaCore.CHUNKAPI_PRESENT && !this.worldObj.provider.hasNoSky) {
+                    hasLightData &= ChunkLightHelper.hasSavedBlockData(this.supernova$skyNibbles, this.storageArrays);
+                }
+                if (hasLightData) {
                     ChunkLightHelper.importVanillaSky(this.supernova$skyNibbles, this.supernova$skyNibblesG, this.supernova$skyNibblesB, this.storageArrays, true);
                     this.setLightReady(true);
+                    if (!this.worldObj.isRemote) iface.queueRestoredEdges(this.xPosition, this.zPosition);
                 } else if (!this.worldObj.isRemote) {
                     // Game logic reads sky before the BFS backlog clears.
                     ChunkLightHelper.importVanillaSky(this.supernova$skyNibbles, this.supernova$skyNibblesG, this.supernova$skyNibblesB, this.storageArrays, false);
-                    final Boolean[] emptySections = SupernovaEngine.getEmptySectionsForChunk((Chunk) (Object) this);
-                    iface.queueChunkLight(this.xPosition, this.zPosition, (Chunk) (Object) this, emptySections);
+                    iface.queueChunkLight(this.xPosition, this.zPosition, (Chunk) (Object) this);
                 }
             }
         }

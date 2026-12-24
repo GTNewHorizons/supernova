@@ -1,0 +1,9 @@
+# Built late: the chunks around the start are not all loaded at tick 0.
+gamerule doMobSpawning false
+after 100 fill ~-5 ~-1 ~-2 ~5 ~5 ~11 minecraft:stone
+after 100 fill ~-4 ~0 ~-1 ~4 ~4 ~10 minecraft:air
+after 100 setblock ~0 ~2 ~10 minecraft:redstone_block
+after 100 setblock ~0 ~2 ~9 minecraft:lit_redstone_lamp
+after 100 summon Zombie ~-2 ~ ~6 {PersistenceRequired:1b,Attributes:[{Name:"generic.movementSpeed",Base:0.0d}],ForgeData:{flyby:1b}}
+after 100 summon Zombie ~2 ~ ~6 {PersistenceRequired:1b,Attributes:[{Name:"generic.movementSpeed",Base:0.0d}],ForgeData:{flyby:1b}}
+after 100 summon Item ~ ~ ~6 {Item:{id:264s,Count:1b,Damage:0s},Age:-32768s,Lifespan:2147483647,ForgeData:{flyby:1b}}

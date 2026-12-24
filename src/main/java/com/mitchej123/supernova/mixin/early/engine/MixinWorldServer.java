@@ -14,7 +14,9 @@ public abstract class MixinWorldServer {
     @Inject(method = "tick", at = @At("TAIL"))
     private void supernova$tickLighting(CallbackInfo ci) {
         final WorldLightManager iface = ((SupernovaWorld) this).supernova$lightManagerIfPresent();
-        if (iface != null && iface.hasUpdates()) {
+        if (iface == null) return;
+        iface.releaseHeldChanges();
+        if (iface.hasUpdates()) {
             iface.tick();
         }
     }

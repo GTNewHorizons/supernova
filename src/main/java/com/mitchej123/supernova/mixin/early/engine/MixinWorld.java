@@ -1,7 +1,10 @@
 package com.mitchej123.supernova.mixin.early.engine;
 
+import com.llamalad7.mixinextras.injector.v2.WrapWithCondition;
+import com.llamalad7.mixinextras.sugar.Local;
+import com.llamalad7.mixinextras.sugar.Share;
+import com.llamalad7.mixinextras.sugar.ref.LocalIntRef;
 import com.mitchej123.supernova.Supernova;
-import com.mitchej123.supernova.api.ExtendedChunk;
 import com.mitchej123.supernova.light.LightRegistries;
 import com.mitchej123.supernova.light.WorldLightManager;
 import com.mitchej123.supernova.world.SupernovaWorld;
@@ -35,15 +38,6 @@ public abstract class MixinWorld implements SupernovaWorld {
     private volatile boolean supernova$lightShutDown;
     @Unique
     private boolean supernova$warnedAfterShutdown;
-
-    /** Set at constructor RETURN; dispatching from the constructor body would touch a half-built world. */
-    @Unique
-    private boolean supernova$ready;
-
-    @Inject(method = "<init>*", at = @At("RETURN"))
-    private void supernova$onWorldInit(CallbackInfo ci) {
-        this.supernova$ready = true;
-    }
 
     @Override
     public Chunk supernova$getAnyChunkImmediately(int chunkX, int chunkZ) {
@@ -102,7 +96,9 @@ public abstract class MixinWorld implements SupernovaWorld {
     @Inject(method = "updateEntities", at = @At("RETURN"))
     private void supernova$refreshDynamicEmission(CallbackInfo ci) {
         final WorldLightManager iface = this.supernova$lightInterface;
-        if (iface != null) iface.refreshDynamicEmission();
+        if (iface == null) return;
+        iface.refreshDynamicEmission();
+        iface.releaseHeldChanges();
     }
 
     /**
@@ -111,8 +107,7 @@ public abstract class MixinWorld implements SupernovaWorld {
      */
     @Overwrite
     public boolean updateLightByType(EnumSkyBlock type, int x, int y, int z) {
-        if (!this.supernova$ready) return false;
-        final WorldLightManager iface = this.supernova$getLightManager();
+        final WorldLightManager iface = this.supernova$lightInterface;
         if (iface == null) return false;
 
         return this.supernova$queueBlockChange(iface, x, y, z);
@@ -124,8 +119,7 @@ public abstract class MixinWorld implements SupernovaWorld {
      */
     @Overwrite
     public boolean func_147451_t(int x, int y, int z) {
-        if (!this.supernova$ready) return false;
-        final WorldLightManager iface = this.supernova$getLightManager();
+        final WorldLightManager iface = this.supernova$lightInterface;
         if (iface == null) return false;
         this.supernova$queueBlockChange(iface, x, y, z);
         return true;
@@ -139,18 +133,37 @@ public abstract class MixinWorld implements SupernovaWorld {
             return true;
         }
         final Chunk chunk = this.supernova$getAnyChunkImmediately(x >> 4, z >> 4);
-        if (chunk == null || !((ExtendedChunk) chunk).isLightUsable()) {
+        if (chunk == null) {
             return false;
         }
         iface.queueBlockChange(x, y, z);
         return true;
     }
 
+    @Inject(method = "setBlock(IIILnet/minecraft/block/Block;II)Z",
+        at = @At(value = "INVOKE", target = "Lnet/minecraft/world/chunk/Chunk;func_150807_a(IIILnet/minecraft/block/Block;I)Z"))
+    private void supernova$rememberReplaced(int x, int y, int z, Block block, int meta, int flags, CallbackInfoReturnable<Boolean> cir,
+        @Local Chunk chunk, @Share("oldId") LocalIntRef oldId, @Share("oldMeta") LocalIntRef oldMeta, @Share("finishedTasks") LocalIntRef finishedTasks) {
+        final WorldLightManager iface = this.supernova$lightInterface;
+        if (iface == null) return;
+        finishedTasks.set(iface.finishedTasks());
+        oldId.set(Block.getIdFromBlock(chunk.getBlock(x & 15, y, z & 15)));
+        oldMeta.set(chunk.getBlockMetadata(x & 15, y, z & 15));
+    }
+
+    @WrapWithCondition(method = "setBlock(IIILnet/minecraft/block/Block;II)Z", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/World;func_147451_t(III)Z"))
+    private boolean supernova$onlyIfLightCanChange(World world, int x, int y, int z, @Local Chunk chunk, @Share("oldId") LocalIntRef oldId,
+        @Share("oldMeta") LocalIntRef oldMeta, @Share("finishedTasks") LocalIntRef finishedTasks) {
+        final WorldLightManager iface = this.supernova$lightInterface;
+        return iface != null && (LightRegistries.changesLight(oldId.get(), oldMeta.get(), Block.getIdFromBlock(chunk.getBlock(x & 15, y, z & 15)),
+            chunk.getBlockMetadata(x & 15, y, z & 15)) || iface.mayHaveMisread(x >> 4, z >> 4, finishedTasks.get()));
+    }
+
     /** Vanilla makes no light call on a metadata-only write, so a block whose emission or absorption depends on metadata would never reach the engine. */
     @Inject(method = "setBlockMetadataWithNotify", at = @At("RETURN"))
     private void supernova$onMetadataChanged(int x, int y, int z, int meta, int flags, CallbackInfoReturnable<Boolean> cir) {
-        if (!cir.getReturnValueZ() || !this.supernova$ready) return;
-        final WorldLightManager iface = this.supernova$getLightManager();
+        if (!cir.getReturnValueZ()) return;
+        final WorldLightManager iface = this.supernova$lightInterface;
         if (iface == null) return;
         final Block block = ((World) (Object) this).getBlock(x, y, z);
         if (LightRegistries.metaAffectsLight(Block.getIdFromBlock(block))) {

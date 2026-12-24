@@ -1,0 +1,3 @@
+# After the first screenshot, and the client first with time to finish: the server's relight replaces the client's chunks.
+after 240 csupernova verify 2
+after 480 supernova verify 4

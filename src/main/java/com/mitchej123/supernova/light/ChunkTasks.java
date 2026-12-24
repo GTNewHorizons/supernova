@@ -17,7 +17,6 @@ public final class ChunkTasks {
     public Boolean[] changedSectionSet;
 
     public Chunk initialLightChunk;
-    public Boolean[] initialLightEmptySections;
 
     /** One set, not one per lane: a LightQueue is bound to a single lane, so a sky task never carries block edge checks. */
     public IntOpenHashSet queuedEdgeChecks;
@@ -26,6 +25,9 @@ public final class ChunkTasks {
     public long lightGeneration;
     /** false = propagation, true = edge reconciliation; only meaningful when lightGeneration is non-zero. */
     public boolean edgePass;
+
+    /** Nothing but border rechecks of saved light: dropping them loses nothing, as the next load queues them again. */
+    boolean restoredOnly;
 
     public final long enqueueTimeNs;
     public int attempts;

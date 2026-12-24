@@ -32,6 +32,8 @@ public final class MCBootstrap {
         public static final int FIXTURE_FAST_LEAVES = 210, FIXTURE_FANCY_LEAVES = 211, FIXTURE_SLAB = 212, FIXTURE_STAIRS = 213;
         public static final int FIXTURE_WHITE_LAMP = 217, FIXTURE_ORANGE_LAMP = 218, FIXTURE_BLUE_LAMP = 219;
         public static final int FIXTURE_WATER = 220, FIXTURE_STAINED_GLASS = 221, FIXTURE_TINTED_GLASS = 222;
+        public static final int FIXTURE_THROWER = 224;
+        public static final int SCALAR_SLAB = 230, SCALAR_BRIGHT_LAMP = 231, SCALAR_DIM_LAMP = 232, SCALAR_MID_LAMP = 233;
         public static final int REMAP_LAMP = 300, REMAP_LAMP_TARGET = 555;
         public static final int REMAP_GLASS = 310, REMAP_GLASS_TARGET = 600;
         public static final int REMAP_SIDED = 320, REMAP_SIDED_TARGET = 610;

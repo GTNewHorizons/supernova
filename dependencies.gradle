@@ -47,8 +47,9 @@ dependencies {
     devOnlyNonPublishable('com.github.GTNewHorizons:NotEnoughItems:2.8.117-GTNH:dev')
     devOnlyNonPublishable('com.github.GTNewHorizons:CodeChickenCore:1.4.17:dev')
     devOnlyNonPublishable('com.github.GTNewHorizons:ProjectRed:4.12.39-GTNH:dev')
-    devOnlyNonPublishable('com.github.GTNewHorizons:Angelica:2.1.61:dev')
-    devOnlyNonPublishable('com.github.GTNewHorizons:Hodgepodge:2.7.179:dev')
+    runtimeOnlyNonPublishable('com.github.GTNewHorizons:Angelica:2.2.60:dev')
+    runtimeOnlyNonPublishable('com.github.GTNewHorizons:Hodgepodge:2.8.31:dev')
+    runtimeOnlyNonPublishable("tools.profiler:async-profiler:4.4")
 
     runtimeOnlyNonPublishable('com.github.GTNewHorizons:EnderIO:2.10.44:dev')
     runtimeOnlyNonPublishable('thaumcraft:Thaumcraft:1.7.10-4.2.3.5:dev') { transitive = false }

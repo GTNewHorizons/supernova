@@ -80,8 +80,8 @@ class TestableBlockEngine extends SupernovaBlockEngine implements RGBEngineAcces
         this.checkBlock(worldX, worldY, worldZ);
     }
 
-    void callLightChunk(Chunk chunk, boolean needsEdgeChecks) {
-        this.lightChunk(chunk, needsEdgeChecks);
+    void callLightChunk(Chunk chunk) {
+        this.lightChunk(chunk);
     }
 
     void putChunkInCache(int chunkX, int chunkZ, Chunk chunk) {

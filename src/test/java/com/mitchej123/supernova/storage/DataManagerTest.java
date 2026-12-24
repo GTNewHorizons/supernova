@@ -4,6 +4,8 @@ import com.mitchej123.supernova.config.SupernovaConfig;
 import com.mitchej123.supernova.light.NibbleStates;
 import com.mitchej123.supernova.light.SWMRNibbleArray;
 import com.mitchej123.supernova.light.SupernovaChunk;
+import com.mitchej123.supernova.light.TestChunk;
+import com.mitchej123.supernova.light.engine.SupernovaEngine;
 import com.mitchej123.supernova.util.WorldUtil;
 import net.minecraft.nbt.NBTTagCompound;
 import org.junit.jupiter.api.AfterEach;
@@ -24,18 +26,49 @@ class DataManagerTest {
 
     private static final class TestManager extends AbstractSupernovaDataManager {
 
+        private final boolean skyLane;
+
         TestManager() {
-            super("test", "msg", false);
+            this(false);
+        }
+
+        TestManager(boolean sky) {
+            super("test", "msg", sky);
+            this.skyLane = sky;
         }
 
         @Override
-        protected SWMRNibbleArray[] getNibblesR(SupernovaChunk chunk) {return null;}
+        protected SWMRNibbleArray[] getNibblesR(SupernovaChunk chunk) {return skyLane ? chunk.getSkyNibblesR() : chunk.getBlockNibblesR();}
 
         @Override
-        protected SWMRNibbleArray[] getNibblesG(SupernovaChunk chunk) {return null;}
+        protected SWMRNibbleArray[] getNibblesG(SupernovaChunk chunk) {return skyLane ? chunk.getSkyNibblesG() : chunk.getBlockNibblesG();}
 
         @Override
-        protected SWMRNibbleArray[] getNibblesB(SupernovaChunk chunk) {return null;}
+        protected SWMRNibbleArray[] getNibblesB(SupernovaChunk chunk) {return skyLane ? chunk.getSkyNibblesB() : chunk.getBlockNibblesB();}
+    }
+
+    private static TestChunk chunk() {
+        final TestChunk chunk = new TestChunk(null, 0);
+        final boolean scalar = SupernovaConfig.isScalarMode();
+        chunk.blockR = SupernovaEngine.getFilledEmptyLight();
+        chunk.blockG = scalar ? null : SupernovaEngine.getFilledEmptyLight();
+        chunk.blockB = scalar ? null : SupernovaEngine.getFilledEmptyLight();
+        chunk.skyR = SupernovaEngine.getFilledEmptyLight();
+        chunk.skyG = scalar ? null : SupernovaEngine.getFilledEmptyLight();
+        chunk.skyB = scalar ? null : SupernovaEngine.getFilledEmptyLight();
+        return chunk;
+    }
+
+    private static void send(TestManager via, TestChunk from, TestChunk to, int subChunkMask, boolean forceUpdate) {
+        final ByteBuffer buf = ByteBuffer.allocate(via.maxPacketSize());
+        via.writeToBuffer(from, subChunkMask, forceUpdate, buf);
+        buf.flip();
+        via.readFromBuffer(to, subChunkMask, forceUpdate, buf);
+        assertFalse(buf.hasRemaining(), "reader and writer must agree on every byte");
+    }
+
+    private static int at(int sectionY) {
+        return AbstractSupernovaDataManager.nibbleIndex(sectionY);
     }
 
     private static final int IDX = 5;
@@ -131,6 +164,21 @@ class DataManagerTest {
             SWMRNibbleArray[] rOut = emptyArrays();
             assertFalse(manager.readChunkLight(nbt, rOut, emptyArrays(), emptyArrays()), "a mismatched marker must not be trusted");
             assertNull(rOut[IDX]);
+        }
+
+        @Test
+        void version2MarkerIsIgnored() {
+            SWMRNibbleArray[] in = emptyArrays();
+            in[IDX] = NibbleStates.lit(0, 10);
+            NBTTagCompound nbt = save(in, in, in);
+            nbt.setInteger(AbstractSupernovaDataManager.NBT_VERSION, 2);
+
+            assertFalse(manager.readChunkLight(nbt, emptyArrays(), emptyArrays(), emptyArrays()));
+        }
+
+        @Test
+        void storageFormat2RaisesNoPrompt() {
+            assertNull(manager.versionChangeMessage("2"));
         }
 
         @Test
@@ -441,6 +489,70 @@ class DataManagerTest {
         }
     }
 
+    @Nested
+    class ChunkPacket {
+
+        @ParameterizedTest(name = "scalar={0}")
+        @ValueSource(booleans = { false, true })
+        void sectionsWithoutBlocksSurviveAFullUpdate(boolean scalar) {
+            if (scalar) SupernovaConfig.lightingMode = SupernovaConfig.LightingMode.SCALAR;
+            final TestChunk server = chunk();
+            server.blockR[at(2)] = NibbleStates.lit(0, 5);
+            server.blockR[at(6)] = NibbleStates.lit(0, 9);
+            server.skyR[at(3)] = NibbleStates.lit(0, 4);
+            server.skyR[at(5)] = NibbleStates.uninit();
+            server.skyR[at(9)] = NibbleStates.full();
+
+            final TestChunk client = chunk();
+            send(new TestManager(false), server, client, 1 << 2, true);
+            send(new TestManager(true), server, client, 1 << 2, true);
+
+            assertEquals(5, client.blockR[at(2)].getUpdating(0));
+            assertEquals(9, client.blockR[at(6)].getUpdating(0));
+            assertEquals(4, client.skyR[at(3)].getUpdating(0));
+            assertTrue(client.skyR[at(5)].isUninitialisedUpdating(), "dark sky must not arrive as absent, which reads as full");
+            assertTrue(client.skyR[at(9)].isNullNibbleUpdating(), "full sky is what an absent nibble already reads");
+        }
+
+        @Test
+        void fullUpdateClearsStaleSections() {
+            final TestChunk client = chunk();
+            client.blockR[at(6)] = NibbleStates.lit(0, 9);
+            client.blockG[at(6)] = NibbleStates.lit(0, 9);
+            client.blockB[at(6)] = NibbleStates.lit(0, 9);
+
+            send(new TestManager(false), chunk(), client, 0, true);
+
+            assertTrue(client.blockR[at(6)].isNullNibbleUpdating());
+            assertTrue(client.blockG[at(6)].isNullNibbleUpdating());
+            assertTrue(client.blockB[at(6)].isNullNibbleUpdating());
+        }
+
+        @Test
+        void partialUpdateTouchesOnlyMaskedSections() {
+            final TestChunk server = chunk();
+            server.blockR[at(2)] = NibbleStates.lit(0, 5);
+            server.blockR[at(6)] = NibbleStates.lit(0, 9);
+            final TestChunk client = chunk();
+            client.blockR[at(6)] = NibbleStates.lit(0, 3);
+            client.blockR[at(8)] = NibbleStates.lit(0, 7);
+
+            send(new TestManager(false), server, client, 1 << 2, false);
+
+            assertEquals(5, client.blockR[at(2)].getUpdating(0));
+            assertEquals(3, client.blockR[at(6)].getUpdating(0));
+            assertEquals(7, client.blockR[at(8)].getUpdating(0));
+        }
+    }
+
+    private static final int ALL_CHANNELS_DARK = 8 | 16 | 32;
+
+    private static int packetFlags(SWMRNibbleArray nib) {
+        final SWMRNibbleArray[] channel = emptyArrays();
+        channel[at(2)] = nib;
+        return packet(channel, channel, channel, 2).get(0);
+    }
+
     @Test
     void packetAndNbtAgreeOnWhatIsDark() {
         SWMRNibbleArray uninit = NibbleStates.uninit();
@@ -451,9 +563,9 @@ class DataManagerTest {
         for (SWMRNibbleArray nib : new SWMRNibbleArray[] { uninit, zeroInit, lit, nullNib }) {
             SWMRNibbleArray.SaveState state = nib.getSaveState();
             boolean nbtSaysDark = state != null && state.data == null;
-            assertEquals(nbtSaysDark, nib.isDarkVisible(),
+            assertEquals(nbtSaysDark, packetFlags(nib) == ALL_CHANNELS_DARK,
                 "the packet and NBT writers must classify every nibble state identically");
         }
-        assertFalse(nullNib.isDarkVisible(), "a NULL nibble is absent, not dark");
+        assertEquals(0, packetFlags(nullNib), "a NULL nibble is absent, not dark");
     }
 }

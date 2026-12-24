@@ -26,6 +26,10 @@ public final class ThaumcraftColors {
     private static final int[][] CRYSTAL_COLORS = {
         {7,7,0}, {7,0,0}, {0,0,7}, {0,7,0}, {7,7,7}, {4,4,4}, {10,10,10},
     };
+
+    private static final int[][] INFUSED_ORE_COLORS = {
+        {8,8,0}, {8,0,0}, {0,0,8}, {0,8,0}, {8,5,6}, {0,8,8},
+    };
     // @formatter:on
 
     public static void register() {
@@ -72,17 +76,9 @@ public final class ThaumcraftColors {
             count += 3;
         }
 
-        // blockCustomOre -- per-meta
-        Block ore = GameRegistry.findBlock(MOD, "blockCustomOre");
-        if (ore != null) {
-            LightColorRegistry.register(ore, 1, 8, 8, 0);
-            LightColorRegistry.register(ore, 2, 8, 0, 0);
-            LightColorRegistry.register(ore, 3, 0, 0, 8);
-            LightColorRegistry.register(ore, 4, 0, 8, 0);
-            LightColorRegistry.register(ore, 5, 8, 5, 6);
-            LightColorRegistry.register(ore, 6, 0, 8, 8);
-            count += 6;
-        }
+        count += registerInfusedOre(GameRegistry.findBlock(MOD, "blockCustomOre"));
+        // Et Futurum swaps this in during generation without a light update, so it has to glow exactly like the original.
+        count += registerInfusedOre(GameRegistry.findBlock("etfuturum", "deepslate_thaumcraft_ore"));
 
         // blockMetalDevice -- specific metas only
         Block metalDevice = GameRegistry.findBlock(MOD, "blockMetalDevice");
@@ -102,6 +98,14 @@ public final class ThaumcraftColors {
         if (count > 0) {
             Supernova.LOG.info("Registered {} Thaumcraft light colors", count);
         }
+    }
+
+    private static int registerInfusedOre(Block ore) {
+        if (ore == null) return 0;
+        for (int i = 0; i < INFUSED_ORE_COLORS.length; i++) {
+            LightColorRegistry.register(ore, i + 1, INFUSED_ORE_COLORS[i][0], INFUSED_ORE_COLORS[i][1], INFUSED_ORE_COLORS[i][2]);
+        }
+        return INFUSED_ORE_COLORS.length;
     }
 
     private ThaumcraftColors() {}

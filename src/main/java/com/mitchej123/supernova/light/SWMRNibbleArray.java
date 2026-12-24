@@ -118,13 +118,7 @@ public final class SWMRNibbleArray {
         }
     }
 
-    /** Exact test for "every visible value reads 0", unlike the conservative isZeroVisible() flag; a NULL nibble is absent, not dark, and reports false. */
-    public boolean isDarkVisible() {
-        synchronized (this) {
-            return this.stateVisible != INIT_STATE_NULL && darkVisibleLocked();
-        }
-    }
-
+    /** Callers must rule out NULL first: it is absent, not dark. */
     private boolean darkVisibleLocked() {
         if (this.stateVisible == INIT_STATE_UNINIT) {
             return true;

@@ -24,8 +24,11 @@ import java.util.Arrays;
 abstract class AbstractSupernovaDataManager
     implements DataManager.ChunkDataManager, DataManager.PacketDataManager, DataManager.CubicPacketDataManager {
 
-    /** Bumped whenever the on-disk layout changes; a chunk only loads its light when its stored marker matches. */
-    static final int LIGHT_VERSION = 2;
+    /** Reported to ChunkAPI, where a change raises an upgrade prompt and backs up the whole world. */
+    static final int STORAGE_FORMAT = 2;
+
+    /** Per-chunk marker; bumping it silently relights every saved chunk. */
+    static final int LIGHT_VERSION = 3;
 
     static final String NBT_VERSION = "v";
     static final String NBT_SCALAR = "sc";
@@ -39,8 +42,7 @@ abstract class AbstractSupernovaDataManager
     private static final int CHANNEL_G = 1;
     private static final int CHANNEL_B = 2;
 
-    // Flag byte + up to 3 * 2048 bytes per section, 16 sections
-    private static final int MAX_PACKET_BYTES = 16 * (1 + 3 * SWMRNibbleArray.ARRAY_SIZE);
+    private static final int MAX_PACKET_BYTES = 2 + 16 * (1 + 3 * SWMRNibbleArray.ARRAY_SIZE);
     private static final int MAX_PACKET_BYTES_CUBIC = 1 + 3 * SWMRNibbleArray.ARRAY_SIZE;
 
     private static final byte FLAG_R = 1;
@@ -52,7 +54,10 @@ abstract class AbstractSupernovaDataManager
     private static final byte FLAG_G_DARK = 16;
     private static final byte FLAG_B_DARK = 32;
 
-    private static final ThreadLocal<byte[]> PACKET_SCRATCH = ThreadLocal.withInitial(() -> new byte[SWMRNibbleArray.ARRAY_SIZE]);
+    private static final byte[] DATA_FLAGS = { FLAG_R, FLAG_G, FLAG_B };
+    private static final byte[] DARK_FLAGS = { FLAG_R_DARK, FLAG_G_DARK, FLAG_B_DARK };
+
+    private static final ThreadLocal<byte[]> PACKET_SCRATCH = ThreadLocal.withInitial(() -> new byte[3 * SWMRNibbleArray.ARRAY_SIZE]);
 
     private final String idStr;
     private final String uninstallMsg;
@@ -82,7 +87,7 @@ abstract class AbstractSupernovaDataManager
 
     @Override
     public String version() {
-        return Integer.toString(LIGHT_VERSION);
+        return Integer.toString(STORAGE_FORMAT);
     }
 
     @Override
@@ -99,7 +104,7 @@ abstract class AbstractSupernovaDataManager
     @Override
     public String versionChangeMessage(String priorVersion) {
         if (version().equals(priorVersion)) return null;
-        return "Supernova light storage changed from format " + priorVersion + " to " + LIGHT_VERSION
+        return "Supernova light storage changed from format " + priorVersion + " to " + STORAGE_FORMAT
             + ". Existing light is discarded and recalculated on load; no blocks are affected.";
     }
 
@@ -270,22 +275,63 @@ abstract class AbstractSupernovaDataManager
         return MAX_PACKET_BYTES;
     }
 
+    /** ChunkAPI leaves sections without blocks out of subChunkMask, so a full update appends those whose light the receiver can't assume. */
     @Override
     public void writeToBuffer(Chunk chunk, int subChunkMask, boolean forceUpdate, ByteBuffer buffer) {
         final SupernovaChunk ext = (SupernovaChunk) chunk;
+        final SWMRNibbleArray[] r = getNibblesR(ext);
+        final SWMRNibbleArray[] g = getNibblesG(ext);
+        final SWMRNibbleArray[] b = getNibblesB(ext);
+        final int extraMaskAt = buffer.position();
+        buffer.putShort((short) 0);
         for (int sectionY = 0; sectionY < 16; ++sectionY) {
             if ((subChunkMask & (1 << sectionY)) == 0) continue;
-            writeSectionToBuffer(buffer, getNibblesR(ext), getNibblesG(ext), getNibblesB(ext), sectionY);
+            writeSectionToBuffer(buffer, r, g, b, sectionY);
         }
+        if (!forceUpdate) return;
+
+        final int[] states = new int[3];
+        int extraMask = 0;
+        for (int sectionY = 0; sectionY < 16; ++sectionY) {
+            if ((subChunkMask & (1 << sectionY)) != 0) continue;
+            snapshotSection(r, g, b, sectionY, states);
+            if (!isExtraSection(states)) continue;
+            putSection(buffer, states);
+            extraMask |= 1 << sectionY;
+        }
+        buffer.putShort(extraMaskAt, (short) extraMask);
     }
 
     @Override
     public void readFromBuffer(Chunk chunk, int subChunkMask, boolean forceUpdate, ByteBuffer buffer) {
         final SupernovaChunk ext = (SupernovaChunk) chunk;
-        for (int sectionY = 0; sectionY < 16; ++sectionY) {
-            if ((subChunkMask & (1 << sectionY)) == 0) continue;
-            readSectionFromBuffer(buffer, getNibblesR(ext), getNibblesG(ext), getNibblesB(ext), sectionY);
+        final SWMRNibbleArray[] r = getNibblesR(ext);
+        final SWMRNibbleArray[] g = getNibblesG(ext);
+        final SWMRNibbleArray[] b = getNibblesB(ext);
+        final int extraMask = buffer.getShort() & 0xFFFF;
+        for (final int mask : new int[] { subChunkMask, extraMask }) {
+            for (int sectionY = 0; sectionY < 16; ++sectionY) {
+                if ((mask & (1 << sectionY)) == 0) continue;
+                readSectionFromBuffer(buffer, r, g, b, sectionY);
+            }
         }
+        if (!forceUpdate) return;
+
+        for (int sectionY = 0; sectionY < 16; ++sectionY) {
+            if (((subChunkMask | extraMask) & (1 << sectionY)) != 0) continue;
+            setNibble(r, sectionY, new SWMRNibbleArray(null, true));
+            setNibble(g, sectionY, new SWMRNibbleArray(null, true));
+            setNibble(b, sectionY, new SWMRNibbleArray(null, true));
+        }
+    }
+
+    /** Whether the section reads differently from an absent one: block light reads 0 there and sky light 15. */
+    private boolean isExtraSection(final int[] states) {
+        final int assumed = sky ? SWMRNibbleArray.VISIBLE_FULL : SWMRNibbleArray.VISIBLE_ZERO;
+        for (final int state : states) {
+            if (state != SWMRNibbleArray.VISIBLE_ABSENT && state != assumed) return true;
+        }
+        return false;
     }
 
     @Override
@@ -329,59 +375,54 @@ abstract class AbstractSupernovaDataManager
     }
 
     static void writeSectionToBuffer(ByteBuffer buffer, SWMRNibbleArray[] rNibbles, SWMRNibbleArray[] gNibbles, SWMRNibbleArray[] bNibbles, int sectionY) {
-        final SWMRNibbleArray rNib = nibbleAt(rNibbles, sectionY);
-        final boolean rDark = rNib != null && rNib.isDarkVisible();
-        final boolean hasR = hasVisibleData(rNib, rDark);
-
-        byte flags = 0;
-        if (hasR) {
-            flags |= FLAG_R;
-        } else if (rDark) {
-            flags |= FLAG_R_DARK;
-        }
-
-        if (SupernovaConfig.isScalarMode()) {
-            buffer.put(flags);
-            if (hasR) putNibble(buffer, rNib);
-        } else {
-            final SWMRNibbleArray gNib = nibbleAt(gNibbles, sectionY);
-            final boolean gDark = gNib != null && gNib.isDarkVisible();
-            final boolean hasG = hasVisibleData(gNib, gDark);
-            final SWMRNibbleArray bNib = nibbleAt(bNibbles, sectionY);
-            final boolean bDark = bNib != null && bNib.isDarkVisible();
-            final boolean hasB = hasVisibleData(bNib, bDark);
-
-            if (hasG) {
-                flags |= FLAG_G;
-            } else if (gDark) {
-                flags |= FLAG_G_DARK;
-            }
-            if (hasB) {
-                flags |= FLAG_B;
-            } else if (bDark) {
-                flags |= FLAG_B_DARK;
-            }
-
-            buffer.put(flags);
-            if (hasR) putNibble(buffer, rNib);
-            if (hasG) putNibble(buffer, gNib);
-            if (hasB) putNibble(buffer, bNib);
-        }
+        final int[] states = new int[3];
+        snapshotSection(rNibbles, gNibbles, bNibbles, sectionY, states);
+        putSection(buffer, states);
     }
 
-    private static void putNibble(final ByteBuffer buffer, final SWMRNibbleArray nib) {
+    /** Copies the section into PACKET_SCRATCH, so what is decided from states is what gets sent even while a light thread publishes. */
+    private static void snapshotSection(SWMRNibbleArray[] rNibbles, SWMRNibbleArray[] gNibbles, SWMRNibbleArray[] bNibbles, int sectionY, int[] states) {
         final byte[] scratch = PACKET_SCRATCH.get();
-        final int state = nib.snapshotVisible(scratch, 0);
-        // A publish since the isDarkVisible probe can leave a uniform state.
-        if (state != SWMRNibbleArray.VISIBLE_DATA) {
-            Arrays.fill(scratch, state == SWMRNibbleArray.VISIBLE_FULL ? (byte) 0xFF : (byte) 0);
+        final boolean scalar = SupernovaConfig.isScalarMode();
+        states[CHANNEL_R] = snapshotChannel(nibbleAt(rNibbles, sectionY), scratch, CHANNEL_R * SWMRNibbleArray.ARRAY_SIZE);
+        states[CHANNEL_G] = snapshotChannel(scalar ? null : nibbleAt(gNibbles, sectionY), scratch, CHANNEL_G * SWMRNibbleArray.ARRAY_SIZE);
+        states[CHANNEL_B] = snapshotChannel(scalar ? null : nibbleAt(bNibbles, sectionY), scratch, CHANNEL_B * SWMRNibbleArray.ARRAY_SIZE);
+    }
+
+    /** Unlike snapshotVisible, reports uniform data as ZERO or FULL; dst holds no bytes for a FULL state. */
+    private static int snapshotChannel(final SWMRNibbleArray nib, final byte[] dst, final int offset) {
+        if (nib == null) return SWMRNibbleArray.VISIBLE_ABSENT;
+        final int state = nib.snapshotVisible(dst, offset);
+        if (state != SWMRNibbleArray.VISIBLE_DATA) return state;
+        if (isUniform(dst, offset, (byte) 0)) return SWMRNibbleArray.VISIBLE_ZERO;
+        return isUniform(dst, offset, (byte) 0xFF) ? SWMRNibbleArray.VISIBLE_FULL : SWMRNibbleArray.VISIBLE_DATA;
+    }
+
+    private static boolean isUniform(final byte[] data, final int offset, final byte value) {
+        for (int i = offset; i < offset + SWMRNibbleArray.ARRAY_SIZE; ++i) {
+            if (data[i] != value) return false;
         }
-        buffer.put(scratch);
+        return true;
     }
 
     /** A null nibble is absent rather than dark and carries neither flag, so the reader leaves the receiver's nibble alone. */
-    private static boolean hasVisibleData(final SWMRNibbleArray nibble, final boolean dark) {
-        return nibble != null && !dark && !nibble.isNullNibbleVisible();
+    private static void putSection(final ByteBuffer buffer, final int[] states) {
+        byte flags = 0;
+        for (int channel = CHANNEL_R; channel <= CHANNEL_B; ++channel) {
+            if (states[channel] == SWMRNibbleArray.VISIBLE_ZERO) {
+                flags |= DARK_FLAGS[channel];
+            } else if (states[channel] != SWMRNibbleArray.VISIBLE_ABSENT) {
+                flags |= DATA_FLAGS[channel];
+            }
+        }
+        buffer.put(flags);
+        final byte[] scratch = PACKET_SCRATCH.get();
+        for (int channel = CHANNEL_R; channel <= CHANNEL_B; ++channel) {
+            if ((flags & DATA_FLAGS[channel]) == 0) continue;
+            final int offset = channel * SWMRNibbleArray.ARRAY_SIZE;
+            if (states[channel] == SWMRNibbleArray.VISIBLE_FULL) Arrays.fill(scratch, offset, offset + SWMRNibbleArray.ARRAY_SIZE, (byte) 0xFF);
+            buffer.put(scratch, offset, SWMRNibbleArray.ARRAY_SIZE);
+        }
     }
 
     static void readSectionFromBuffer(ByteBuffer buffer, SWMRNibbleArray[] rNibbles, SWMRNibbleArray[] gNibbles, SWMRNibbleArray[] bNibbles, int sectionY) {
@@ -417,19 +458,19 @@ abstract class AbstractSupernovaDataManager
             }
         } else {
             if (hasR) {
-                readNibbleFromBuffer(buffer, rNibbles, sectionY);
+                setNibble(rNibbles, sectionY, new SWMRNibbleArray(readRawFromBuffer(buffer)));
             } else if (darkR) {
-                setUninitNibble(rNibbles, sectionY);
+                setNibble(rNibbles, sectionY, new SWMRNibbleArray());
             }
             if (hasG) {
-                readNibbleFromBuffer(buffer, gNibbles, sectionY);
+                setNibble(gNibbles, sectionY, new SWMRNibbleArray(readRawFromBuffer(buffer)));
             } else if (darkG) {
-                setUninitNibble(gNibbles, sectionY);
+                setNibble(gNibbles, sectionY, new SWMRNibbleArray());
             }
             if (hasB) {
-                readNibbleFromBuffer(buffer, bNibbles, sectionY);
+                setNibble(bNibbles, sectionY, new SWMRNibbleArray(readRawFromBuffer(buffer)));
             } else if (darkB) {
-                setUninitNibble(bNibbles, sectionY);
+                setNibble(bNibbles, sectionY, new SWMRNibbleArray());
             }
             // Only R present means a scalar server; mirror it for uniform white light.
             if ((hasR || darkR) && !hasG && !darkG && !hasB && !darkB) {
@@ -451,20 +492,11 @@ abstract class AbstractSupernovaDataManager
         return (idx < 0 || idx >= nibbles.length) ? null : nibbles[idx];
     }
 
-    private static void setUninitNibble(SWMRNibbleArray[] nibbles, int sectionY) {
+    private static void setNibble(SWMRNibbleArray[] nibbles, int sectionY, SWMRNibbleArray nibble) {
         if (nibbles == null) return;
         final int idx = nibbleIndex(sectionY);
         if (idx < 0 || idx >= nibbles.length) return;
-        nibbles[idx] = new SWMRNibbleArray();
-    }
-
-    private static void readNibbleFromBuffer(ByteBuffer buffer, SWMRNibbleArray[] nibbles, int sectionY) {
-        final byte[] data = new byte[SWMRNibbleArray.ARRAY_SIZE];
-        buffer.get(data);
-        if (nibbles == null) return;
-        final int idx = nibbleIndex(sectionY);
-        if (idx < 0 || idx >= nibbles.length) return;
-        nibbles[idx] = new SWMRNibbleArray(data);
+        nibbles[idx] = nibble;
     }
 
     static void collapseMax(byte[] rData, byte[] gData, byte[] bData) {
