@@ -2,7 +2,6 @@ package com.mitchej123.supernova.compat.angelica;
 
 import com.gtnewhorizons.angelica.api.BlockLightProvider;
 import com.gtnewhorizons.angelica.api.SectionLightData;
-import com.gtnewhorizons.angelica.rendering.celeritas.world.WorldSlice;
 import com.mitchej123.supernova.light.ChunkLightHelper;
 import com.mitchej123.supernova.light.SWMRNibbleArray;
 import com.mitchej123.supernova.light.SupernovaChunk;
@@ -40,13 +39,6 @@ public class SupernovaBlockLightProvider implements BlockLightProvider {
 
     @Override
     public int getBlockLightRGB(IBlockAccess blockAccess, int x, int y, int z) {
-        if (blockAccess instanceof WorldSlice ws) {
-            final SectionLightData data = ws.getSectionLightData(x, y, z);
-            if (data == null) return -1;
-            return data.getRGB(x & 15, y & 15, z & 15);
-        }
-
-        // Main-thread fallback: no WorldSlice off the render path.
         final SupernovaChunk ext = resolveChunk(blockAccess, x, z);
         if (ext == null) return -1;
         final int idx = sectionIndex(y);
@@ -61,12 +53,6 @@ public class SupernovaBlockLightProvider implements BlockLightProvider {
 
     @Override
     public int getSkyLightRGB(IBlockAccess blockAccess, int x, int y, int z) {
-        if (blockAccess instanceof WorldSlice ws) {
-            final SectionLightData data = ws.getSectionLightData(x, y, z);
-            if (data == null) return -1;
-            return data.getSkyRGB(x & 15, y & 15, z & 15);
-        }
-
         final SupernovaChunk ext = resolveChunk(blockAccess, x, z);
         if (ext == null) return -1;
         final int idx = sectionIndex(y);

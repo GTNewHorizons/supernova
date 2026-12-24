@@ -2,7 +2,10 @@ package com.mitchej123.supernova.compat.angelica;
 
 import com.mitchej123.supernova.light.NibbleStates;
 import com.mitchej123.supernova.light.SWMRNibbleArray;
+import com.sun.management.ThreadMXBean;
 import org.junit.jupiter.api.Test;
+
+import java.lang.management.ManagementFactory;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -25,6 +28,23 @@ class SupernovaSectionLightDataTest {
         SupernovaSectionLightData data = new SupernovaSectionLightData(null, null, null, NibbleStates.full(), NibbleStates.full(), NibbleStates.full(), true);
         assertEquals(0xFFF, data.getSkyRGB(1, 2, 3));
         assertEquals(0x000, data.getRGB(1, 2, 3));
+    }
+
+    @Test
+    void sectionsWithoutBlockLightAndWithUniformSkyNeedNoArray() {
+        assertArrayAllocated(false, NibbleStates.full(), 0xFFF);
+        assertArrayAllocated(false, NibbleStates.uninit(), 0x000);
+        assertArrayAllocated(true, NibbleStates.lit(3, 5, 7, 9), 0x999);
+    }
+
+    private static void assertArrayAllocated(boolean expected, SWMRNibbleArray sky, int skyAtCell) {
+        new SupernovaSectionLightData(null, null, null, sky, sky, sky, true);
+        final ThreadMXBean threads = (ThreadMXBean) ManagementFactory.getThreadMXBean();
+        final long before = threads.getThreadAllocatedBytes(Thread.currentThread().getId());
+        final SupernovaSectionLightData data = new SupernovaSectionLightData(null, null, null, sky, sky, sky, true);
+        final long bytes = threads.getThreadAllocatedBytes(Thread.currentThread().getId()) - before;
+        assertEquals(expected, bytes >= 16384, bytes + " bytes");
+        assertEquals(skyAtCell, data.getRGBAndSkyRGB(3, 5, 7));
     }
 
     @Test

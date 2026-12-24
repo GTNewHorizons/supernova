@@ -83,16 +83,26 @@ public abstract class SupernovaEngine {
     protected NibbleArray[] blockB2LowCache;  // [cacheSize] -> NibbleArray (block ID bits 8-11)
     protected int[] blockMaskCache;           // [cacheSize] -> eid$getBlockMask() (0=8bit, 1=12bit, >=2=fallback)
 
-    protected static final ThreadLocal<ArrayDeque<int[]>> PACKED_ARRAY_POOL = ThreadLocal.withInitial(ArrayDeque::new);
+    private final ArrayDeque<int[]> packedArrayPool = new ArrayDeque<>();
+    private final boolean[] touched;
+    protected final int[] touchedSections;
+    protected int touchedCount;
 
-    protected static int[] acquirePackedArray() {
-        final int[] pooled = PACKED_ARRAY_POOL.get().pollFirst();
+    /** Publishing visits only touched sections: light written without this call is never shown, and packed writes rely on the call in packSectionToCache. */
+    protected final void touch(final int sectionIndex) {
+        if (this.touched[sectionIndex]) return;
+        this.touched[sectionIndex] = true;
+        this.touchedSections[this.touchedCount++] = sectionIndex;
+    }
+
+    protected final int[] acquirePackedArray() {
+        final int[] pooled = this.packedArrayPool.pollFirst();
         return pooled != null ? pooled : new int[4096];
     }
 
-    protected static void releasePackedArray(final int[] arr) {
+    protected final void releasePackedArray(final int[] arr) {
         if (arr != null) {
-            PACKED_ARRAY_POOL.get().addFirst(arr);
+            this.packedArrayPool.addFirst(arr);
         }
     }
 
@@ -165,6 +175,13 @@ public abstract class SupernovaEngine {
         return FaceOcclusion.isFaceSolid(this.srcFaceBits, this.srcFaceBlock, this.srcFaceMeta, axisDir);
     }
 
+    /** Goes through the BFS loops' own source-face gate: an edge check that disagrees with propagation never settles. */
+    protected final boolean isSourceFaceClosed(final int worldX, final int worldY, final int worldZ, final int axisDir) {
+        final int sectionIndex = (worldX >> 4) + 5 * (worldZ >> 4) + (5 * 5) * (worldY >> 4) + this.chunkSectionIndexOffset;
+        final long flag = sidedFlag(this.getBlockIdFast(sectionIndex, worldX & 15, worldY & 15, worldZ & 15));
+        return this.resolveSourceFaces(flag, worldX, worldY, worldZ, this.chunkSectionIndexOffset) && this.isSourceFaceSolid(axisDir);
+    }
+
     public void setStats(final LightStats stats) {
         this.stats = stats;
     }
@@ -183,6 +200,8 @@ public abstract class SupernovaEngine {
         this.sectionCache = new ExtendedBlockStorage[cacheSize];
         this.nibbleCache = new SWMRNibbleArray[cacheSize];
         this.notifyUpdateCache = new boolean[cacheSize];
+        this.touched = new boolean[cacheSize];
+        this.touchedSections = new int[cacheSize];
         this.maxNotifyY = totalLightSections - 1;
         this.blockB1Cache = new byte[cacheSize][];
         this.blockB2LowCache = new NibbleArray[cacheSize];
@@ -205,6 +224,9 @@ public abstract class SupernovaEngine {
     protected final void setupCaches(final int centerX, final int centerY, final int centerZ, final boolean relaxed, final boolean tryToLoadChunksFor2Radius) {
         this.queueOverflowWarned = false;
         this.queueOverflowed = false;
+        // A task that threw leaves entries encoded against its own center.
+        this.increaseQueueInitialLength = 0;
+        this.decreaseQueueInitialLength = 0;
         final int centerChunkX = centerX >> 4;
         final int centerChunkZ = centerZ >> 4;
 
@@ -292,12 +314,13 @@ public abstract class SupernovaEngine {
 
     protected final void updateVisible() {
         this.beforeUpdateVisible();
-        for (int index = 0, max = this.nibbleCache.length; index < max; ++index) {
+        for (int i = 0; i < this.touchedCount; ++i) {
+            final int index = this.touchedSections[i];
             final SWMRNibbleArray nibble = this.nibbleCache[index];
             if (!this.notifyUpdateCache[index] && (nibble == null || !nibble.isDirty())) {
                 continue;
             }
-            if (nibble != null && nibble.isDirty()) {
+            if (needsSaving(nibble)) {
                 this.markChunkModified(index);
             }
             if (nibble != null) {
@@ -310,6 +333,19 @@ public abstract class SupernovaEngine {
         }
         this.updateVisibleExtra();
         this.flushChunkModified();
+    }
+
+    private void publishAfterFailure(final Throwable failure) {
+        try {
+            this.updateVisible();
+        } catch (final Throwable t) {
+            if (t != failure) failure.addSuppressed(t);
+        }
+    }
+
+    /** An absent nibble turned full reads as before: an edge check fills absent sky sections, and saving those would rewrite chunks on every load. */
+    protected static boolean needsSaving(final SWMRNibbleArray nibble) {
+        return nibble != null && nibble.isDirty() && !(nibble.isNullNibbleVisible() && nibble.isFullUpdating());
     }
 
     /** Arguments are the section's world-space origin. */
@@ -346,6 +382,11 @@ public abstract class SupernovaEngine {
             Arrays.fill(this.notifyUpdateCache, false);
         }
         this.destroyExtraCaches();
+        for (int i = 0; i < this.touchedCount; ++i) {
+            this.touched[this.touchedSections[i]] = false;
+        }
+        this.touchedCount = 0;
+        this.modifiedChunkMask = 0;
     }
 
     protected final Block getBlock(final int worldX, final int worldY, final int worldZ) {
@@ -366,7 +407,7 @@ public abstract class SupernovaEngine {
             this.lastBlockId = id;
             return Block.getBlockById(id);
         }
-        final Block block = section.getBlockByExtId(x, y, z);
+        final Block block = readBlock(section, x, y, z);
         this.lastBlockId = Block.getIdFromBlock(block);
         return block;
     }
@@ -376,7 +417,18 @@ public abstract class SupernovaEngine {
         final ExtendedBlockStorage section = this.sectionCache[sectionIndex];
         if (section == null || ((ExtendedSection) section).supernova$hasNoBlocks()) return 0;
         final int id = this.decodeId(sectionIndex, x, y, z);
-        return id >= 0 ? id : Block.getIdFromBlock(section.getBlockByExtId(x, y, z));
+        return id >= 0 ? id : Block.getIdFromBlock(readBlock(section, x, y, z));
+    }
+
+    /** The game thread can publish a section's high-id array before this thread sees its contents; it starts as zeros, so the low ids are the whole id. */
+    private static Block readBlock(final ExtendedBlockStorage section, final int x, final int y, final int z) {
+        if (!EndlessIDsCompat.isPresent()) {
+            final NibbleArray highIds = section.getBlockMSBArray();
+            if (highIds != null && highIds.data == null) {
+                return Block.getBlockById(section.getBlockLSBArray()[y << 8 | z << 4 | x] & 0xFF);
+            }
+        }
+        return section.getBlockByExtId(x, y, z);
     }
 
     /** -1 when there is no B1 cache (EID absent) or for the rare 16/24-bit ids; callers fall back then. */
@@ -387,7 +439,7 @@ public abstract class SupernovaEngine {
         final int mask = this.blockMaskCache[sectionIndex];
         if (mask >= 1) {
             final NibbleArray b2Low = this.blockB2LowCache[sectionIndex];
-            if (b2Low != null) id |= b2Low.get(x, y, z) << 8;
+            if (b2Low != null && b2Low.data != null) id |= b2Low.get(x, y, z) << 8;
             if (mask >= 2) return -1;
         }
         return id;
@@ -428,7 +480,9 @@ public abstract class SupernovaEngine {
 
     protected boolean setLightLevelInCache(final int sectionIndex, final int localIndex, final int level) {
         final SWMRNibbleArray nibble = this.nibbleCache[sectionIndex];
-        return nibble != null && nibble.setChanged(localIndex, level);
+        if (nibble == null || !nibble.setChanged(localIndex, level)) return false;
+        this.touch(sectionIndex);
+        return true;
     }
 
     /** Also marks neighbors across any section face the block sits on: smooth lighting samples one block across. */
@@ -441,6 +495,7 @@ public abstract class SupernovaEngine {
             // Interior (14^3 of 16^3): only this section can see the change.
             if (((lx - 1) | (ly - 1) | (lz - 1) | (14 - lx) | (14 - ly) | (14 - lz)) >= 0) {
                 cache[sectionIndex] = true;
+                this.touch(sectionIndex);
                 return;
             }
             final int cx = sectionIndex % 5;
@@ -455,7 +510,9 @@ public abstract class SupernovaEngine {
             for (int y = y1; y <= y2; ++y) {
                 for (int z = z1; z <= z2; ++z) {
                     for (int x = x1; x <= x2; ++x) {
-                        cache[x + 5 * z + (5 * 5) * y] = true;
+                        final int index = x + 5 * z + (5 * 5) * y;
+                        cache[index] = true;
+                        this.touch(index);
                     }
                 }
             }
@@ -492,6 +549,48 @@ public abstract class SupernovaEngine {
 
     protected abstract void initNibble(final int chunkX, final int chunkY, final int chunkZ, final boolean extrude, final boolean initRemovedNibbles);
 
+    protected final void initSkyNibble(final SWMRNibbleArray[] cache, final SWMRNibbleArray nibble, final int chunkX, final int chunkY, final int chunkZ, final boolean extrude) {
+        if (!nibble.isNullNibbleUpdating()) {
+            return;
+        }
+
+        final boolean[] emptinessMap = this.getEmptinessMap(chunkX, chunkZ);
+        int highestNonEmpty = this.minLightSection - 1;
+        for (int cy = this.maxSection; cy >= this.minSection; --cy) {
+            if (emptinessMap != null) {
+                if (emptinessMap[cy - this.minSection]) continue;
+            } else {
+                final ExtendedBlockStorage section = this.getChunkSection(chunkX, cy, chunkZ);
+                if (section == null || ((ExtendedSection) section).supernova$hasNoBlocks()) continue;
+            }
+            highestNonEmpty = cy;
+            break;
+        }
+
+        if (chunkY > highestNonEmpty) {
+            nibble.setNonNull();
+            nibble.setFull();
+            return;
+        }
+
+        if (extrude) {
+            for (int cy = chunkY + 1; cy <= this.maxLightSection; ++cy) {
+                final int aboveIdx = chunkX + 5 * chunkZ + (5 * 5) * cy + this.chunkSectionIndexOffset;
+                final SWMRNibbleArray above = cache[aboveIdx];
+                if (above != null && !above.isNullNibbleUpdating()) {
+                    this.unpackDirtySection(aboveIdx);
+                    nibble.setNonNull();
+                    nibble.extrudeLower(above);
+                    break;
+                }
+            }
+        } else {
+            nibble.setNonNull();
+        }
+    }
+
+    protected void unpackDirtySection(final int idx) {}
+
     protected abstract void setNibbleNull(final int chunkX, final int chunkY, final int chunkZ);
 
     protected abstract void propagateBlockChanges(final Chunk atChunk, final int blockX, final int blockY, final int blockZ);
@@ -500,7 +599,7 @@ public abstract class SupernovaEngine {
 
     protected abstract int calculateLightValue(final int worldX, final int worldY, final int worldZ, final int expect);
 
-    protected abstract void lightChunk(final Chunk chunk, final boolean needsEdgeChecks);
+    protected abstract void lightChunk(final Chunk chunk);
 
     public final void blockChanged(final int blockX, final int blockY, final int blockZ) {
         if (blockY < WorldUtil.getMinBlockY() || blockY > WorldUtil.getMaxBlockY()) {
@@ -508,14 +607,17 @@ public abstract class SupernovaEngine {
         }
         final int chunkX = blockX >> 4;
         final int chunkZ = blockZ >> 4;
-        this.setupCaches(chunkX * 16 + 7, 128, chunkZ * 16 + 7, true, true);
         try {
+            this.setupCaches(chunkX * 16 + 7, 128, chunkZ * 16 + 7, true, true);
             final Chunk chunk = this.getChunkInCache(chunkX, chunkZ);
             if (chunk == null) {
                 return;
             }
             this.propagateBlockChanges(chunk, blockX, blockY, blockZ);
             this.updateVisible();
+        } catch (final Throwable t) {
+            this.publishAfterFailure(t);
+            throw t;
         } finally {
             this.destroyCaches();
         }
@@ -525,8 +627,8 @@ public abstract class SupernovaEngine {
         this.lastBfsIncreaseTotal = 0;
         this.lastBfsDecreaseTotal = 0;
         this.lastPositionsProcessed = 0;
-        this.setupCaches(chunkX * 16 + 7, 128, chunkZ * 16 + 7, true, true);
         try {
+            this.setupCaches(chunkX * 16 + 7, 128, chunkZ * 16 + 7, true, true);
             final Chunk chunk = this.getChunkInCache(chunkX, chunkZ);
             if (chunk == null) {
                 return;
@@ -542,6 +644,9 @@ public abstract class SupernovaEngine {
                 this.processBlockPositionChanges(chunk, chunkX, chunkZ, changedPositions);
             }
             this.updateVisible();
+        } catch (final Throwable t) {
+            this.publishAfterFailure(t);
+            throw t;
         } finally {
             this.destroyCaches();
         }
@@ -550,7 +655,7 @@ public abstract class SupernovaEngine {
     protected void processBlockPositionChanges(final Chunk chunk, final int chunkX, final int chunkZ, final IntOpenHashSet changedPositions) {
         final int minBlockY = WorldUtil.getMinBlockY();
         final int maxBlockY = WorldUtil.getMaxBlockY();
-        final it.unimi.dsi.fastutil.ints.IntIterator it = changedPositions.iterator();
+        final IntIterator it = changedPositions.iterator();
         while (it.hasNext()) {
             final int packed = it.nextInt();
             final int worldY = packed >> 8;
@@ -564,11 +669,11 @@ public abstract class SupernovaEngine {
         }
     }
 
-    public final void light(final Chunk chunk, final Boolean[] emptySections, final boolean checkEdges) {
+    public final void light(final Chunk chunk) {
         final int chunkX = chunk.xPosition;
         final int chunkZ = chunk.zPosition;
-        this.setupCaches(chunkX * 16 + 7, 128, chunkZ * 16 + 7, true, true);
         try {
+            this.setupCaches(chunkX * 16 + 7, 128, chunkZ * 16 + 7, true, true);
             final SWMRNibbleArray[] nibbles = getFilledEmptyLight();
             this.setChunkInCache(chunkX, chunkZ, chunk);
             this.setBlocksForChunkInCache(chunkX, chunkZ, chunk.getBlockStorageArray());
@@ -576,32 +681,38 @@ public abstract class SupernovaEngine {
             this.setupExtraLightNibbles(chunkX, chunkZ);
             this.setEmptinessMapCache(chunkX, chunkZ, this.getEmptinessMap(chunk));
 
-            final boolean[] ret = this.handleEmptySectionChanges(chunk, emptySections, true);
+            final boolean[] ret = this.handleEmptySectionChanges(chunk, getEmptySectionsForChunk(chunk), true);
             if (ret != null) {
                 this.setEmptinessMap(chunk, ret);
             }
-            this.lightChunk(chunk, checkEdges);
+            this.lightChunk(chunk);
             this.updateVisible();
-            this.setNibbles(chunk, this.getNibblesFromCache(chunk));
+            this.setNibbles(chunk, this.getNibblesFromCache(chunk, this.nibbleCache));
             this.saveExtraLightNibbles(chunk);
+        } catch (final Throwable t) {
+            this.setBlocksForChunkInCache(chunkX, chunkZ, null);
+            this.publishAfterFailure(t);
+            throw t;
         } finally {
             this.destroyCaches();
         }
     }
 
-    private SWMRNibbleArray[] getNibblesFromCache(final Chunk chunk) {
+    protected final SWMRNibbleArray[] getNibblesFromCache(final Chunk chunk, final SWMRNibbleArray[] cache) {
         final int chunkX = chunk.xPosition;
         final int chunkZ = chunk.zPosition;
         final SWMRNibbleArray[] nibbles = new SWMRNibbleArray[this.maxLightSection - this.minLightSection + 1];
         for (int cy = this.minLightSection; cy <= this.maxLightSection; ++cy) {
-            nibbles[cy - this.minLightSection] = this.getNibbleFromCache(chunkX, cy, chunkZ);
+            final SWMRNibbleArray nibble = cache[chunkX + 5 * chunkZ + (5 * 5) * cy + this.chunkSectionIndexOffset];
+            // Never null: a block placed in this section later needs a nibble to initialize, or its light is computed and discarded.
+            nibbles[cy - this.minLightSection] = nibble != null ? nibble : new SWMRNibbleArray(null, true);
         }
         return nibbles;
     }
 
     public final void checkChunkEdges(final int chunkX, final int chunkZ, final IntOpenHashSet sections) {
-        this.setupCaches(chunkX * 16 + 7, 128, chunkZ * 16 + 7, true, false);
         try {
+            this.setupCaches(chunkX * 16 + 7, 128, chunkZ * 16 + 7, true, false);
             final Chunk chunk = this.getChunkInCache(chunkX, chunkZ);
             if (chunk == null) {
                 return;
@@ -612,13 +723,33 @@ public abstract class SupernovaEngine {
                 this.checkChunkEdge(chunkX, it.nextInt(), chunkZ);
                 this.performLightDecrease();  // drain BFS per-section so later sections see earlier corrections
             }
+            if (this.skylightPropagator) {
+                this.nullCacheOnlyNibbles(chunkX, chunkZ);
+            }
             this.updateVisible();
+        } catch (final Throwable t) {
+            this.publishAfterFailure(t);
+            throw t;
         } finally {
             this.destroyCaches();
         }
     }
 
     protected void prepareBatchedEdgeChecks(final int chunkX, final int chunkZ) {}
+
+    private void nullCacheOnlyNibbles(final int chunkX, final int chunkZ) {
+        for (int cz = chunkZ - 1; cz <= chunkZ + 1; ++cz) {
+            for (int cx = chunkX - 1; cx <= chunkX + 1; ++cx) {
+                for (int cy = this.minLightSection; cy <= this.maxLightSection; ++cy) {
+                    final SWMRNibbleArray nibble = this.getNibbleFromCache(cx, cy, cz);
+                    // These nibbles exist only in the cache, so publishing them is wasted work.
+                    if (nibble != null && nibble.isNullNibbleVisible() && this.getChunkSection(cx, cy, cz) == null) {
+                        this.setNibbleNull(cx, cy, cz);
+                    }
+                }
+            }
+        }
+    }
 
     /** emptinessChanges is tri-state: a null element means "no change" for that section, which is then never recomputed. */
     protected final boolean[] handleEmptySectionChanges(final Chunk chunk, final Boolean[] emptinessChanges, final boolean unlit) {
@@ -761,7 +892,6 @@ public abstract class SupernovaEngine {
             int centerDelayedChecks = 0;
             int neighbourDelayedChecks = 0;
             int blocksTrivial = 0;
-            int blocksConsistency = 0;
             int blocksRecalc = 0;
             int blocksMismatch = 0;
             for (int currY = chunkY << 4, maxY = currY | 15; currY <= maxY; ++currY) {
@@ -779,12 +909,6 @@ public abstract class SupernovaEngine {
                         blocksTrivial++;
                         continue;
                     }
-                    // Within 1 (the minimum absorption): neither side can be a better source across this edge.
-                    if (currentLevel > 0 && neighbourLevel > 0 && Math.abs(currentLevel - neighbourLevel) <= 1) {
-                        blocksConsistency++;
-                        continue;
-                    }
-
                     blocksRecalc += 2;
                     if (this.calculateLightValue(currX, currY, currZ, currentLevel) != currentLevel) {
                         this.chunkCheckDelayedUpdatesCenter[centerDelayedChecks++] = currentIndex;
@@ -800,7 +924,6 @@ public abstract class SupernovaEngine {
             if (s != null) {
                 s.edgeBlocksTotal.addAndGet(256);
                 s.edgeBlocksSkippedTrivial.addAndGet(blocksTrivial);
-                s.edgeBlocksSkippedConsistency.addAndGet(blocksConsistency);
                 s.edgeBlocksRecalculated.addAndGet(blocksRecalc);
                 s.edgeBlocksMismatched.addAndGet(blocksMismatch);
             }
@@ -829,13 +952,6 @@ public abstract class SupernovaEngine {
 
     protected boolean areBothEdgeSectionsZero(final int currIdx, final int nIdx) {
         return this.nibbleCache[currIdx].isZeroUpdating() && this.nibbleCache[nIdx].isZeroUpdating();
-    }
-
-    protected void checkChunkEdges(final Chunk chunk, final int fromSection, final int toSection) {
-        for (int currSectionY = toSection; currSectionY >= fromSection; --currSectionY) {
-            this.checkChunkEdge(chunk.xPosition, currSectionY, chunk.zPosition);
-        }
-        this.performLightDecrease();
     }
 
     protected void propagateNeighbourLevels(final Chunk chunk, final int fromSection, final int toSection) {

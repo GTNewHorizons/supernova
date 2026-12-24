@@ -18,6 +18,7 @@ public final class LightQueue {
     private final Long2ObjectLinkedOpenHashMap<ChunkTasks> tasksByChunk = new Long2ObjectLinkedOpenHashMap<>();
     /** The one dequeued but not yet finished task: a queue has a single consumer and a task is completed before the next dequeue. */
     private ChunkTasks inFlight;
+    private volatile int finishedTasks;
     private final Semaphore workAvailable = new Semaphore(0);
     /** Keys are pushed on the false -> true flip only and never removed, so a key may name a gone or no-longer-qualifying task; readers skip those. */
     private final LongArrayFIFOQueue blockChangeKeys = new LongArrayFIFOQueue();
@@ -44,6 +45,7 @@ public final class LightQueue {
                 this.stats.chunksQueued.incrementAndGet();
             }
         }
+        tasks.restoredOnly = false;
         return tasks;
     }
 
@@ -68,14 +70,38 @@ public final class LightQueue {
         this.workAvailable.release(1);
     }
 
-    public synchronized void queueChunkLight(final int cx, final int cz, final Chunk chunk, final Boolean[] emptySections, final long generation) {
+    /** Merges changes that are older than anything already queued for the chunk, so a queued section state wins. */
+    synchronized void queueChanges(final int cx, final int cz, final IntOpenHashSet positions, final Boolean[] sections) {
+        if (positions == null && sections == null) return;
+        final long key = CoordinateUtils.getChunkKey(cx, cz);
+        final ChunkTasks tasks = this.getOrCreate(key);
+        if (positions != null && !positions.isEmpty()) {
+            if (!tasks.hasBlockChanges()) this.blockChangeKeys.enqueue(key);
+            if (tasks.changedPositions == null) {
+                tasks.changedPositions = positions;
+            } else {
+                tasks.changedPositions.addAll(positions);
+            }
+        }
+        if (sections != null) {
+            if (tasks.changedSectionSet == null) {
+                tasks.changedSectionSet = sections;
+            } else {
+                for (int i = 0; i < sections.length; ++i) {
+                    if (tasks.changedSectionSet[i] == null) tasks.changedSectionSet[i] = sections[i];
+                }
+            }
+        }
+        this.workAvailable.release(1);
+    }
+
+    public synchronized void queueChunkLight(final int cx, final int cz, final Chunk chunk, final long generation) {
         final long key = CoordinateUtils.getChunkKey(cx, cz);
         // Guard before getOrCreate: a stranded empty task keeps hasPendingWork true and holds the save gate closed.
         if (isSuperseded(key, generation, false)) return;
         final ChunkTasks tasks = this.getOrCreate(key);
         if (tasks.initialLightChunk == null) this.initialLightKeys.enqueue(key);
         tasks.initialLightChunk = chunk;
-        tasks.initialLightEmptySections = emptySections;
         tasks.lightGeneration = generation;
         // getOrCreate hands back the same task across generations, so the retry budget has to be reset explicitly.
         tasks.edgePass = false;
@@ -84,14 +110,12 @@ public final class LightQueue {
     }
 
     /** Retry the same generation after a BFS queue overflow. */
-    public synchronized void requeueChunkLight(final int cx, final int cz, final Chunk chunk, final Boolean[] emptySections, final long generation,
-        final int previousAttempts) {
+    public synchronized void requeueChunkLight(final int cx, final int cz, final Chunk chunk, final long generation, final int previousAttempts) {
         final long key = CoordinateUtils.getChunkKey(cx, cz);
         if (isSuperseded(key, generation, false)) return;
         final ChunkTasks tasks = this.getOrCreate(key);
         if (tasks.initialLightChunk == null) this.initialLightKeys.enqueue(key);
         tasks.initialLightChunk = chunk;
-        tasks.initialLightEmptySections = emptySections;
         tasks.lightGeneration = generation;
         tasks.edgePass = false;
         tasks.attempts = Math.max(tasks.attempts, previousAttempts + 1);
@@ -112,6 +136,16 @@ public final class LightQueue {
 
     public synchronized void queueEdgeCheckAllSections(final int cx, final int cz) {
         addAllSections(this.getOrCreate(CoordinateUtils.getChunkKey(cx, cz)));
+        this.workAvailable.release(1);
+    }
+
+    public synchronized void queueRestoredEdges(final int cx, final int cz) {
+        final long key = CoordinateUtils.getChunkKey(cx, cz);
+        final ChunkTasks existing = this.tasksByChunk.get(key);
+        final boolean restoredOnly = existing == null || existing.restoredOnly;
+        final ChunkTasks tasks = this.getOrCreate(key);
+        addAllSections(tasks);
+        tasks.restoredOnly = restoredOnly;
         this.workAvailable.release(1);
     }
 
@@ -184,8 +218,19 @@ public final class LightQueue {
     void completeTask(final ChunkTasks task) {
         synchronized (this) {
             if (this.inFlight == task) this.inFlight = null;
+            this.finishedTasks++;
         }
         task.onComplete.set(null);
+    }
+
+    int finishedTasks() {
+        return this.finishedTasks;
+    }
+
+    synchronized boolean isReadingNear(final int cx, final int cz) {
+        if (this.inFlight == null) return false;
+        final long key = this.inFlight.chunkCoordinate;
+        return Math.abs(CoordinateUtils.getChunkX(key) - cx) <= 1 && Math.abs(CoordinateUtils.getChunkZ(key) - cz) <= 1;
     }
 
     public synchronized boolean hasPendingWork(final int cx, final int cz) {
@@ -193,11 +238,17 @@ public final class LightQueue {
         return this.tasksByChunk.containsKey(key) || (this.inFlight != null && this.inFlight.chunkCoordinate == key);
     }
 
+    /** Null for queued restored-only work, which an unload must not wait for. */
     public synchronized SettableFuture<Void> pendingWorkFuture(final long key) {
         final ChunkTasks running = this.inFlight;
         if (running != null && running.chunkCoordinate == key) return running.onComplete;
         final ChunkTasks queued = this.tasksByChunk.get(key);
-        return queued == null ? null : queued.onComplete;
+        return queued == null || queued.restoredOnly ? null : queued.onComplete;
+    }
+
+    synchronized SettableFuture<Void> restoredEdgesFuture(final long key) {
+        final ChunkTasks queued = this.tasksByChunk.get(key);
+        return queued == null || !queued.restoredOnly ? null : queued.onComplete;
     }
 
     public synchronized boolean isEmpty() {

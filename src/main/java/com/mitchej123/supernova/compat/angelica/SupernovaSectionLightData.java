@@ -8,9 +8,6 @@ import java.util.Arrays;
 /** Fuses the six nibble planes into one array at construction, so a {@link SectionLightData} read touches no volatile and no SWMR state. */
 public class SupernovaSectionLightData implements SectionLightData {
 
-    /** Fused value for a section with zero block light and full white sky light. */
-    private static final long FUSED_ZERO_BLOCK_WHITE_SKY = 0xFFFL;
-
     private static final int SIZE = SWMRNibbleArray.ARRAY_SIZE;
 
     private static final byte[] ZERO_BYTES = new byte[SIZE];
@@ -22,8 +19,9 @@ public class SupernovaSectionLightData implements SectionLightData {
 
     private static final ThreadLocal<byte[][]> SCRATCH = ThreadLocal.withInitial(() -> new byte[6][SIZE]);
 
-    /** Per position, {@code (block << 16) | sky}, each half a 12-bit RGB triple; null for a uniform dark-block/full-sky section. */
+    /** Per position, {@code (block << 16) | sky}, each half a 12-bit RGB triple; null for a section without block light and with uniform sky. */
     private final int[] fusedCache;
+    private final int uniformSky;
 
     /** No block light, full daylight: the shape of every section above the terrain. */
     public static final SupernovaSectionLightData ZERO_BLOCK_FULL_SKY = new SupernovaSectionLightData(null, null, null, null, null, null, true);
@@ -43,7 +41,8 @@ public class SupernovaSectionLightData implements SectionLightData {
         final int sbState = snapshot(skyB, scratch[5]);
         final byte[] sbSrc = sbState == SWMRNibbleArray.VISIBLE_ABSENT ? srSrc : stateSource(sbState, scratch[5]);
 
-        if (rSrc == ZERO_BYTES && gSrc == ZERO_BYTES && bSrc == ZERO_BYTES && srSrc == FULL_BYTES && sgSrc == FULL_BYTES && sbSrc == FULL_BYTES) {
+        this.uniformSky = srSrc == FULL_BYTES ? 0xFFF : 0;
+        if (rSrc == ZERO_BYTES && gSrc == ZERO_BYTES && bSrc == ZERO_BYTES && srSrc != scratch[3] && sgSrc == srSrc && sbSrc == srSrc) {
             this.fusedCache = null;
             return;
         }
@@ -79,7 +78,7 @@ public class SupernovaSectionLightData implements SectionLightData {
 
     @Override
     public int getSkyRGB(int localX, int localY, int localZ) {
-        if (fusedCache == null) return 0xFFF;
+        if (fusedCache == null) return uniformSky;
         final int idx = (localX & 15) | ((localZ & 15) << 4) | ((localY & 15) << 8);
         return fusedCache[idx] & 0xFFF;
     }
@@ -87,7 +86,7 @@ public class SupernovaSectionLightData implements SectionLightData {
     /** Returns both 12-bit RGB triples as {@code (block << 16) | sky}. */
     @Override
     public long getRGBAndSkyRGB(int localX, int localY, int localZ) {
-        if (fusedCache == null) return FUSED_ZERO_BLOCK_WHITE_SKY;
+        if (fusedCache == null) return uniformSky;
         final int idx = (localX & 15) | ((localZ & 15) << 4) | ((localY & 15) << 8);
         return fusedCache[idx];
     }

@@ -30,6 +30,7 @@ public enum Mixins implements IMixins {
 
     ENTITY_RENDERING(new MixinBuilder("Entity colored light rendering")
             .addClientMixins("early.rendering.MixinRenderManager")
+            .addExcludedMod(TargetedMod.ANGELICA)
             .setApplyIf(() -> !SupernovaConfig.isScalarMode())
             .setPhase(Phase.EARLY)
     );

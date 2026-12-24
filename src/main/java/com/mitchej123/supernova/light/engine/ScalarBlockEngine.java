@@ -7,6 +7,7 @@ import com.mitchej123.supernova.light.DynamicEmissionSnapshots;
 import com.mitchej123.supernova.light.SWMRNibbleArray;
 import com.mitchej123.supernova.light.SupernovaChunk;
 import com.mitchej123.supernova.util.WorldUtil;
+import it.unimi.dsi.fastutil.ints.IntIterator;
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import net.minecraft.block.Block;
 import net.minecraft.init.Blocks;
@@ -66,7 +67,9 @@ public class ScalarBlockEngine extends SupernovaEngine {
         if (chunkY < this.minLightSection || chunkY > this.maxLightSection || this.getChunkInCache(chunkX, chunkZ) == null) {
             return;
         }
-        final SWMRNibbleArray nib = this.nibbleCache[chunkX + 5 * chunkZ + (5 * 5) * chunkY + this.chunkSectionIndexOffset];
+        final int idx = chunkX + 5 * chunkZ + (5 * 5) * chunkY + this.chunkSectionIndexOffset;
+        this.touch(idx);
+        final SWMRNibbleArray nib = this.nibbleCache[idx];
         if (nib == null) {
             if (!initRemovedNibbles) {
                 return;
@@ -80,7 +83,9 @@ public class ScalarBlockEngine extends SupernovaEngine {
     @Override
     protected void setNibbleNull(final int chunkX, final int chunkY, final int chunkZ) {
         // setHidden(), not setNull(): the data still feeds decrease propagation.
-        final SWMRNibbleArray nib = this.nibbleCache[chunkX + 5 * chunkZ + (5 * 5) * chunkY + this.chunkSectionIndexOffset];
+        final int idx = chunkX + 5 * chunkZ + (5 * 5) * chunkY + this.chunkSectionIndexOffset;
+        this.touch(idx);
+        final SWMRNibbleArray nib = this.nibbleCache[idx];
         if (nib != null) {
             nib.setHidden();
         }
@@ -95,11 +100,6 @@ public class ScalarBlockEngine extends SupernovaEngine {
         final long sf = sidedFlag(this.lastBlockId);
         final int emission = emissionAt(block, this.lastBlockId, worldX, worldY, worldZ);
 
-        final int calculatedLevel = this.calculateLightValueWithBlock(worldX, worldY, worldZ, 15, block);
-        if (currentLevel == calculatedLevel) {
-            return;
-        }
-
         this.setLightLevel(worldX, worldY, worldZ, emission);
 
         if (emission > 0) {
@@ -111,27 +111,20 @@ public class ScalarBlockEngine extends SupernovaEngine {
 
         this.appendToDecreaseQueue(encodeCoords(worldX, worldZ, worldY, encodeOffset)
                 | this.encodeQueueLevel(currentLevel)
-                | (((long) ALL_DIRECTIONS_BITSET) << DIRECTION_SHIFT)
-                | sf);
+                | (((long) ALL_DIRECTIONS_BITSET) << DIRECTION_SHIFT));
     }
 
     @Override
     protected int calculateLightValue(final int worldX, final int worldY, final int worldZ, final int expect) {
         final Block block = this.getBlock(worldX, worldY, worldZ);
-        return calculateLightValueWithBlock(worldX, worldY, worldZ, expect, block);
-    }
-
-    private int calculateLightValueWithBlock(final int worldX, final int worldY, final int worldZ, final int expect, final Block block) {
-        int level = emissionAt(block, this.lastBlockId, worldX, worldY, worldZ);
+        final int blockId = this.lastBlockId;
+        int level = emissionAt(block, blockId, worldX, worldY, worldZ);
 
         if (level >= 14 || level > expect) {
             return level;
         }
 
-        final int rawOpacity = block.getLightOpacity();
         final int meta = this.getBlockMeta(worldX, worldY, worldZ);
-        final boolean sidedTransparent = rawOpacity > 1 && FaceOcclusion.hasSidedTransparency(block);
-        final int uniformAbsorption = !sidedTransparent ? Math.max(1, rawOpacity) : 0;
         final int sectionOffset = this.chunkSectionIndexOffset;
 
         for (final AxisDirection direction : AXIS_DIRECTIONS) {
@@ -143,10 +136,11 @@ public class ScalarBlockEngine extends SupernovaEngine {
             final int localIndex = (offX & 15) | ((offZ & 15) << 4) | ((offY & 15) << 8);
 
             final int neighbourLevel = this.getLightLevel(sectionIndex, localIndex);
+            if (neighbourLevel - 1 <= level) continue;
 
-            final int absorption = sidedTransparent ? (FaceOcclusion.isFaceSolid(block, meta, direction.ordinal()) ? rawOpacity : 1) : uniformAbsorption;
+            final int absorption = FaceOcclusion.resolveScalarAbsorption(blockId, block, meta, direction.ordinal(), worldX, worldY, worldZ);
             final int attenuated = neighbourLevel - absorption;
-            if (attenuated > level) {
+            if (attenuated > level && !this.isSourceFaceClosed(offX, offY, offZ, direction.oppositeOrdinal)) {
                 level = attenuated;
             }
 
@@ -168,7 +162,7 @@ public class ScalarBlockEngine extends SupernovaEngine {
     protected void processBlockPositionChanges(final Chunk chunk, final int chunkX, final int chunkZ, final IntOpenHashSet changedPositions) {
         final int minBlockY = WorldUtil.getMinBlockY();
         final int maxBlockY = WorldUtil.getMaxBlockY();
-        final it.unimi.dsi.fastutil.ints.IntIterator it = changedPositions.iterator();
+        final IntIterator it = changedPositions.iterator();
         while (it.hasNext()) {
             final int packed = it.nextInt();
             final int worldY = packed >> 8;
@@ -184,7 +178,7 @@ public class ScalarBlockEngine extends SupernovaEngine {
     }
 
     @Override
-    protected void lightChunk(final Chunk chunk, final boolean needsEdgeChecks) {
+    protected void lightChunk(final Chunk chunk) {
         final int offX = chunk.xPosition << 4;
         final int offZ = chunk.zPosition << 4;
         final ExtendedBlockStorage[] sections = chunk.getBlockStorageArray();
@@ -227,13 +221,8 @@ public class ScalarBlockEngine extends SupernovaEngine {
             }
         }
 
-        if (needsEdgeChecks) {
-            this.performLightIncrease();
-            this.checkChunkEdges(chunk, this.minLightSection, this.maxLightSection);
-        } else {
-            this.propagateNeighbourLevels(chunk, this.minLightSection, this.maxLightSection);
-            this.performLightIncrease();
-        }
+        this.propagateNeighbourLevels(chunk, this.minLightSection, this.maxLightSection);
+        this.performLightIncrease();
     }
 
     @Override
@@ -254,7 +243,7 @@ public class ScalarBlockEngine extends SupernovaEngine {
             final int posX = ((int) queueValue & 63) + decodeOffsetX;
             final int posZ = (((int) queueValue >>> 6) & 63) + decodeOffsetZ;
             final int posY = (((int) queueValue >>> 12) & COORD_Y_MASK) + decodeOffsetY;
-            final int propagatedLevel = (int) ((queueValue >>> LIGHT_LEVEL_SHIFT) & 0xF);
+            int propagatedLevel = (int) ((queueValue >>> LIGHT_LEVEL_SHIFT) & 0xF);
             final AxisDirection[] checkDirections = OLD_CHECK_DIRECTIONS[(int) ((queueValue >>> DIRECTION_SHIFT) & 63L)];
 
             final boolean checkSourceFaces = this.resolveSourceFaces(queueValue, posX, posY, posZ, sectionOffset);
@@ -264,6 +253,7 @@ public class ScalarBlockEngine extends SupernovaEngine {
                     continue;
                 }
             } else if ((queueValue & FLAG_WRITE_LEVEL) != 0L) {
+                propagatedLevel = Math.max(propagatedLevel, this.getLightLevel(posX, posY, posZ));
                 this.setLightLevel(posX, posY, posZ, propagatedLevel);
             }
 
@@ -411,7 +401,9 @@ public class ScalarBlockEngine extends SupernovaEngine {
                             | (((long) ALL_DIRECTIONS_BITSET) << DIRECTION_SHIFT)
                             | FLAG_WRITE_LEVEL
                             | sFlag;
-                } else if (currentLevel > 1) {
+                }
+
+                if (targetLevel > 0) {
                     if (queueLength >= queue.length) {
                         if (queue.length >= MAX_QUEUE_SIZE) {
                             this.queueOverflowed = true;
@@ -420,7 +412,7 @@ public class ScalarBlockEngine extends SupernovaEngine {
                         queue = this.resizeDecreaseQueue();
                     }
                     queue[queueLength++] = encodeCoords(offX, offZ, offY, encodeOffset)
-                            | this.encodeQueueLevel(currentLevel)
+                            | this.encodeQueueLevel(targetLevel)
                             | (propagate.everythingButTheOppositeDirection << DIRECTION_SHIFT)
                             | sFlag;
                 }

@@ -21,7 +21,7 @@ public abstract class SupernovaRGBEngine extends SupernovaEngine {
     }
     private static final byte[] ZERO_BYTES = new byte[SWMRNibbleArray.ARRAY_SIZE];
 
-    // nibbleCacheR holds the same objects as nibbleCache, not a copy.
+    // nibbleCacheR is nibbleCache itself, under the name of its channel.
     protected final SWMRNibbleArray[] nibbleCacheR;
     protected final SWMRNibbleArray[] nibbleCacheG;
     protected final SWMRNibbleArray[] nibbleCacheB;
@@ -32,15 +32,11 @@ public abstract class SupernovaRGBEngine extends SupernovaEngine {
     protected final int[] packedOr;
     protected final int[] packedAnd;
 
-    // Live only for the duration of light(); saveExtraLightNibbles hands them to the chunk.
-    protected SWMRNibbleArray[] currentLightNibblesG;
-    protected SWMRNibbleArray[] currentLightNibblesB;
-
     protected SupernovaRGBEngine(final boolean skylightPropagator, final World world) {
         super(skylightPropagator, world);
         final int totalLightSections = (this.maxLightSection - this.minLightSection + 1) + 2;
         final int cacheSize = 5 * 5 * totalLightSections;
-        this.nibbleCacheR = new SWMRNibbleArray[cacheSize];
+        this.nibbleCacheR = this.nibbleCache;
         this.nibbleCacheG = new SWMRNibbleArray[cacheSize];
         this.nibbleCacheB = new SWMRNibbleArray[cacheSize];
         this.packedRGBCache = new int[cacheSize][];
@@ -64,21 +60,13 @@ public abstract class SupernovaRGBEngine extends SupernovaEngine {
 
     @Override
     protected void setupExtraLightNibbles(final int chunkX, final int chunkZ) {
-        for (int cy = this.minLightSection; cy <= this.maxLightSection; ++cy) {
-            final int idx = chunkX + 5 * chunkZ + (5 * 5) * cy + this.chunkSectionIndexOffset;
-            this.nibbleCacheR[idx] = this.nibbleCache[idx];
-        }
-        this.currentLightNibblesG = getFilledEmptyLight();
-        this.currentLightNibblesB = getFilledEmptyLight();
-        setChannelNibblesForChunkInCache(this.nibbleCacheG, chunkX, chunkZ, this.currentLightNibblesG);
-        setChannelNibblesForChunkInCache(this.nibbleCacheB, chunkX, chunkZ, this.currentLightNibblesB);
+        setChannelNibblesForChunkInCache(this.nibbleCacheG, chunkX, chunkZ, getFilledEmptyLight());
+        setChannelNibblesForChunkInCache(this.nibbleCacheB, chunkX, chunkZ, getFilledEmptyLight());
     }
 
     @Override
     protected void saveExtraLightNibbles(final Chunk chunk) {
-        saveChannelNibbles((SupernovaChunk) chunk, this.currentLightNibblesG, this.currentLightNibblesB);
-        this.currentLightNibblesG = null;
-        this.currentLightNibblesB = null;
+        saveChannelNibbles((SupernovaChunk) chunk, this.getNibblesFromCache(chunk, this.nibbleCacheG), this.getNibblesFromCache(chunk, this.nibbleCacheB));
     }
 
     @Override
@@ -88,14 +76,14 @@ public abstract class SupernovaRGBEngine extends SupernovaEngine {
 
     @Override
     protected void destroyExtraCaches() {
-        Arrays.fill(this.nibbleCacheR, null);
         Arrays.fill(this.nibbleCacheG, null);
         Arrays.fill(this.nibbleCacheB, null);
-        for (int i = 0; i < this.packedRGBCache.length; ++i) {
-            releasePackedArray(this.packedRGBCache[i]);
-            this.packedRGBCache[i] = null;
+        for (int i = 0; i < this.touchedCount; ++i) {
+            final int idx = this.touchedSections[i];
+            releasePackedArray(this.packedRGBCache[idx]);
+            this.packedRGBCache[idx] = null;
+            this.packedCacheDirty[idx] = false;
         }
-        Arrays.fill(this.packedCacheDirty, false);
     }
 
     @Override
@@ -166,6 +154,7 @@ public abstract class SupernovaRGBEngine extends SupernovaEngine {
         if (nibG != null) changed |= nibG.setChanged(localIndex, PackedColorLight.green(packedRGB));
         final SWMRNibbleArray nibB = this.nibbleCacheB[idx];
         if (nibB != null) changed |= nibB.setChanged(localIndex, PackedColorLight.blue(packedRGB));
+        if (changed) this.touch(idx);
         return changed;
     }
 
@@ -174,6 +163,7 @@ public abstract class SupernovaRGBEngine extends SupernovaEngine {
         if (nibR == null) return;
         final SWMRNibbleArray nibG = this.nibbleCacheG[idx];
         final SWMRNibbleArray nibB = this.nibbleCacheB[idx];
+        this.touch(idx);
 
         if (nibR.isFullUpdating() && (nibG == null || nibG.isFullUpdating()) && (nibB == null || nibB.isFullUpdating())) {
             final int[] packed = acquirePackedArray();
@@ -216,11 +206,12 @@ public abstract class SupernovaRGBEngine extends SupernovaEngine {
     }
 
     protected void unpackDirtySections() {
-        for (int idx = 0; idx < this.packedRGBCache.length; ++idx) {
-            this.unpackDirtySection(idx);
+        for (int i = 0; i < this.touchedCount; ++i) {
+            this.unpackDirtySection(this.touchedSections[i]);
         }
     }
 
+    @Override
     protected void unpackDirtySection(final int idx) {
         if (!this.packedCacheDirty[idx]) return;
         final int[] packed = this.packedRGBCache[idx];
@@ -270,7 +261,8 @@ public abstract class SupernovaRGBEngine extends SupernovaEngine {
 
     @Override
     protected void updateVisibleExtra() {
-        for (int index = 0, max = this.nibbleCacheG.length; index < max; ++index) {
+        for (int i = 0; i < this.touchedCount; ++i) {
+            final int index = this.touchedSections[i];
             final SWMRNibbleArray nibR = this.nibbleCacheR[index];
             final SWMRNibbleArray nibG = this.nibbleCacheG[index];
             final SWMRNibbleArray nibB = this.nibbleCacheB[index];
@@ -293,7 +285,7 @@ public abstract class SupernovaRGBEngine extends SupernovaEngine {
             final boolean dirtyR = nibR != null && nibR.isDirty();
             final boolean dirtyG = nibG != null && nibG.isDirty();
             final boolean dirtyB = nibB != null && nibB.isDirty();
-            if (dirtyR || dirtyG || dirtyB) {
+            if (needsSaving(nibR) || needsSaving(nibG) || needsSaving(nibB)) {
                 this.markChunkModified(index);
             }
 
@@ -343,9 +335,10 @@ public abstract class SupernovaRGBEngine extends SupernovaEngine {
         if (this.packedRGBCache[idx] != null) {
             return this.packedOr[idx] == 0;
         }
-        final SWMRNibbleArray r = this.nibbleCacheR[idx];
-        final SWMRNibbleArray g = this.nibbleCacheG[idx];
-        final SWMRNibbleArray b = this.nibbleCacheB[idx];
-        return (r == null || r.isZeroUpdating()) && (g == null || g.isZeroUpdating()) && (b == null || b.isZeroUpdating());
+        return readsZero(this.nibbleCacheR[idx]) && readsZero(this.nibbleCacheG[idx]) && readsZero(this.nibbleCacheB[idx]);
+    }
+
+    private static boolean readsZero(final SWMRNibbleArray nibble) {
+        return nibble == null || nibble.isZeroUpdating() || nibble.getUpdatingStorage() == null;
     }
 }

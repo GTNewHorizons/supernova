@@ -29,11 +29,11 @@ Blocks can provide dynamic colored emission via the `ColoredLightSource` interfa
 
 **Required:**
 * [GTNHLib](https://github.com/GTNewHorizons/GTNHLib)
-* [Hodgepodge](https://github.com/GTNewHorizons/Hodgepodge) (>= 2.7.107)
+* [Hodgepodge](https://github.com/GTNewHorizons/Hodgepodge) (>= 2.7.179)
 
 **Optional:**
 * [ChunkAPI](https://github.com/LegacyModdingMC/ChunkAPI) (requires [FalsePatternLib](https://github.com/FalsePattern/FalsePatternLib)) - required for RGB mode persistence; without it, Supernova forces scalar mode
-* [Angelica](https://github.com/GTNewHorizons/Angelica) (>= 2.1.6, RGB-aware rendering; falls back to vanilla tinting without it)
+* [Angelica](https://github.com/GTNewHorizons/Angelica) (>= 2.1.61, RGB-aware rendering; falls back to vanilla tinting without it)
 * [EndlessIDs](https://github.com/GTMEGA/EndlessIDs)
 
 ## Incompatibilities
@@ -49,6 +49,18 @@ Supernova replaces the vanilla lighting engine, and does so in such a fashion th
 - `config/supernova.cfg` - lighting mode (`RGB` or `SCALAR`), client blend mode
 - `config/supernova-colors.cfg` - per-block RGB emission overrides
 - `config/supernova-translucency.cfg` - per-block RGB absorption overrides
+
+## Commands
+
+`/supernova` needs permission level 2. `/csupernova` is open to every player: it runs entirely on the client and never contacts the server.
+
+- `/supernova verify <radius>` compares the stored light in the chunks within `<radius>` (max 4) of you with a fresh relight, then prints and logs `Supernova verify PASS` or `FAIL`. Chunks on the outer ring of the radius are relit but not compared. The check repairs the area as a side effect. It stops without a result if more than 1,000 blocks change meanwhile, and only one can run per world.
+- `/csupernova verify <radius>` does the same against the client's own copy of the chunks. Run it first: the server's relight resends chunks to the client.
+- `/supernova relight [<cx> <cz> | <radius>]` relights your chunk, the given chunk, or the loaded chunks within `<radius>` (max 8) of you; `/csupernova relight` does it on the client's copy.
+- `/supernova colors <dump|reload>` (server command only, permission level 4) writes the light color registry to `config/supernova-colors.cfg`, or reloads that file; relight to update lit chunks.
+- `/supernova translucency <dump|reload>` (server command only, permission level 4) does the same for `config/supernova-translucency.cfg`.
+
+For developers, `scripts/light-flyby.sh verify <scene>` runs a flyby scene from `scripts/scenes/` and reports its verify result.
 
 ## Credits
 

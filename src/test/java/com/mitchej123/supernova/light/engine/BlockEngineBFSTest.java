@@ -266,7 +266,7 @@ class BlockEngineBFSTest {
 
             final Chunk chunk = chunkWithLampAt(engine, 8, 56, 8, lamp, 13);
 
-            engine.callLightChunk(chunk, false);
+            engine.callLightChunk(chunk);
 
             assertEquals(pack(15, 0, 0), BFSTestHelper.getLight(engine, 8, 56, 8) & 0x0F0F0F, "emitter cell");
             assertEquals(pack(14, 0, 0), BFSTestHelper.getLight(engine, 9, 56, 8) & 0x0F0F0F, "adjacent cell");
@@ -278,7 +278,7 @@ class BlockEngineBFSTest {
 
             final Chunk chunk = chunkWithLampAt(engine, 8, 56, 8, lampRemap, 13);
 
-            engine.callLightChunk(chunk, false);
+            engine.callLightChunk(chunk);
 
             assertEquals(pack(15, 0, 15), BFSTestHelper.getLight(engine, 8, 56, 8) & 0x0F0F0F, "emitter cell after remap");
             assertEquals(pack(14, 0, 14), BFSTestHelper.getLight(engine, 9, 56, 8) & 0x0F0F0F, "adjacent cell after remap");
@@ -294,7 +294,7 @@ class BlockEngineBFSTest {
 
             final Chunk chunk = chunkWithLampAt(negEngine, -326, 56, -554, lampNeg, 13);
 
-            negEngine.callLightChunk(chunk, false);
+            negEngine.callLightChunk(chunk);
 
             assertEquals(pack(0, 15, 0), BFSTestHelper.getLight(negEngine, -326, 56, -554) & 0x0F0F0F, "emitter cell");
             assertEquals(pack(0, 14, 0), BFSTestHelper.getLight(negEngine, -325, 56, -554) & 0x0F0F0F, "adjacent cell");

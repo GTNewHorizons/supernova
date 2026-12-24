@@ -1,11 +1,17 @@
 package com.mitchej123.supernova.light.engine;
 
 import com.mitchej123.supernova.api.PackedColorLight;
+import com.mitchej123.supernova.light.SWMRNibbleArray;
+import com.mitchej123.supernova.util.SnapshotChunkMap;
+import net.minecraft.world.World;
 import net.minecraft.world.chunk.Chunk;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import java.util.Arrays;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -127,6 +133,7 @@ class BlockEnginePublishTest {
 
         final int idx = BFSTestHelper.sectionIndex(engine, 0, 4, 0);
         engine.getNibbleCacheG()[idx].set(0, 5);
+        engine.touch(idx);
         engine.callUpdateVisible();
 
         assertTrue(chunk.isModified, "a G-channel-only change must mark the owning chunk");
@@ -173,6 +180,35 @@ class BlockEnginePublishTest {
         engine.callUpdateVisible();
 
         assertEquals(Arrays.asList(0, 64, 0), engine.getRenderMarks(), "one mark, at the section's world-space origin");
+    }
+
+    @Test
+    void changeOnAFaceRendersTheNeighborToo() {
+        BFSTestHelper.populateAirSection(engine, 0, 4, 0);
+        engine.setLightAt(0, 72, 8, PackedColorLight.pack(9, 3, 1));
+
+        engine.callUpdateVisible();
+
+        final List<Integer> marks = engine.getRenderMarks();
+        assertEquals(6, marks.size());
+        assertTrue(marks.contains(-16));
+    }
+
+    private static List<SupernovaEngine> engines() {
+        final World world = MCBootstrap.getServerWorld();
+        return Arrays.asList(new SupernovaBlockEngine(world, new SnapshotChunkMap()), new SupernovaSkyEngine(world, new SnapshotChunkMap()), new ScalarBlockEngine(world),
+            new ScalarSkyEngine(world));
+    }
+
+    @ParameterizedTest
+    @MethodSource("engines")
+    void removedSectionIsPublished(SupernovaEngine engine) {
+        engine.setupEncodeOffset(7, 64, 7);
+        final SWMRNibbleArray nibble = new SWMRNibbleArray(new byte[SWMRNibbleArray.ARRAY_SIZE]);
+        engine.nibbleCache[5 * 5 * 4 + engine.chunkSectionIndexOffset] = nibble;
+        engine.setNibbleNull(0, 4, 0);
+        engine.updateVisible();
+        assertTrue(nibble.isHiddenVisible() || nibble.isNullNibbleVisible());
     }
 
     @Test

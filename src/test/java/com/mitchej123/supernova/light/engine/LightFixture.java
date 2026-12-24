@@ -1,13 +1,18 @@
 package com.mitchej123.supernova.light.engine;
 
+import com.mitchej123.supernova.api.ExtendedWorld;
 import com.mitchej123.supernova.api.LightColorRegistry;
 import com.mitchej123.supernova.api.PackedColorLight;
 import com.mitchej123.supernova.api.TranslucencyRegistry;
+import com.mitchej123.supernova.light.ChunkLightHelper;
 import com.mitchej123.supernova.light.LightRegistries;
 import com.mitchej123.supernova.light.SWMRNibbleArray;
+import com.mitchej123.supernova.light.SectionUpdate;
+import com.mitchej123.supernova.light.TestChunk;
 import com.mitchej123.supernova.light.engine.BlockEngineBFSTest.EngineKind;
 import com.mitchej123.supernova.light.engine.MCBootstrap.TestIds;
 import com.mitchej123.supernova.light.engine.ExpectedLightSolver.Cell;
+import com.mitchej123.supernova.util.SnapshotChunkMap;
 import com.mitchej123.supernova.util.WorldUtil;
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import net.minecraft.block.Block;
@@ -19,12 +24,16 @@ import net.minecraft.block.BlockStaticLiquid;
 import net.minecraft.block.BlockWoodSlab;
 import net.minecraft.block.material.Material;
 import net.minecraft.init.Blocks;
+import net.minecraft.world.IBlockAccess;
+import net.minecraft.world.WorldServer;
 import net.minecraft.world.chunk.Chunk;
 import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
 
 import java.util.Arrays;
 import java.util.Random;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.fail;
 
 final class LightFixture {
@@ -46,7 +55,8 @@ final class LightFixture {
         STAIRS(register(TestIds.FIXTURE_STAIRS, BlockStairs.class, Material.wood, 255), STAIRS_UPSIDE_DOWN_WEST, new Cell(0, 0, 1 << ExpectedLightSolver.EAST | 1 << ExpectedLightSolver.UP, false)),
         WHITE_LAMP(register(TestIds.FIXTURE_WHITE_LAMP, Lamp.class, Material.glass, 0), 0, new Cell(0xFFF, 0, 0, true)),
         ORANGE_LAMP(register(TestIds.FIXTURE_ORANGE_LAMP, Lamp.class, Material.glass, 0), 0, new Cell(0xF93, 0, 0, true)),
-        BLUE_LAMP(register(TestIds.FIXTURE_BLUE_LAMP, Lamp.class, Material.glass, 0), 0, new Cell(0x24F, 0, 0, true));
+        BLUE_LAMP(register(TestIds.FIXTURE_BLUE_LAMP, Lamp.class, Material.glass, 0), 0, new Cell(0x24F, 0, 0, true)),
+        THROWER(register(TestIds.FIXTURE_THROWER, Thrower.class, Material.glass, 0), 0, new Cell(0, 0, 0, true));
 
         private final Block block;
         private final int meta;
@@ -78,7 +88,7 @@ final class LightFixture {
     }
 
     /** Without this override the lamps are opaque cubes, because {@code registerTestBlock}'s opaque flag doesn't change {@code isOpaqueCube()}. */
-    private static final class Lamp extends Block {
+    private static class Lamp extends Block {
 
         private Lamp() {super(Material.glass);}
 
@@ -86,14 +96,63 @@ final class LightFixture {
         public boolean isOpaqueCube() {return false;}
     }
 
+    /** The positional override keeps its emission out of the registry cache, so lighting has to call it. */
+    private static final class Thrower extends Lamp {
+
+        static boolean armed;
+
+        @Override
+        public int getLightValue() {
+            if (armed) throw new IllegalStateException("thrower");
+            return 0;
+        }
+
+        @Override
+        public int getLightValue(IBlockAccess world, int x, int y, int z) {return getLightValue();}
+    }
+
+    static void armThrower(boolean armed) {
+        Thrower.armed = armed;
+    }
+
+    private static final class FixtureSection extends TestSection {
+
+        static boolean failSync;
+
+        private FixtureSection(int y) {super(y, false);}
+
+        @Override
+        public void supernova$updateLightNonTrivial(boolean sky, boolean rangeNonTrivial, byte[] data, int trivialByte) {
+            if (failSync) throw new IllegalStateException("sync");
+            super.supernova$updateLightNonTrivial(sky, rangeNonTrivial, data, trivialByte);
+        }
+    }
+
+    static void failSync(boolean fail) {
+        FixtureSection.failSync = fail;
+    }
+
+    private static final class TestWorld extends WorldServer implements ExtendedWorld {
+
+        private TestChunk[] chunks;
+
+        private TestWorld() {super(null, null, null, 0, null, null);}
+
+        @Override
+        public Chunk supernova$getAnyChunkImmediately(int cx, int cz) {
+            return cz == 0 && cx >= 0 && cx < this.chunks.length && this.chunks[cx].present ? this.chunks[cx] : null;
+        }
+
+        @Override
+        public boolean supernova$hasChunkPendingLight(int cx, int cz) {return false;}
+    }
+
     private static final int SIZE_Z = 16, MIN_SECTION = 4, MIN_Y = MIN_SECTION << 4;
 
     private final EngineKind lane;
-    private final SupernovaRGBEngine engine;
-    private final Chunk[] chunks;
-    /** Null until the chunk is lit. */
-    private final SWMRNibbleArray[][][] light;
-    private final boolean[][] emptiness;
+    private final boolean scalar;
+    private final SupernovaEngine engine;
+    private final TestChunk[] chunks;
     private final int sizeX;
     private final int sizeY;
     private final Cell[] cells;
@@ -107,12 +166,17 @@ final class LightFixture {
     private IntOpenHashSet[] heldPositions;
     private int edits;
 
-    private LightFixture(EngineKind lane, int sizeY, long seed, boolean late, Kind[] palette) {
+    private LightFixture(EngineKind lane, boolean scalar, int chunkCount, int sizeY, long seed, boolean late, Kind[] palette) {
         this.lane = lane;
-        this.engine = (SupernovaRGBEngine) lane.create();
-        this.chunks = new Chunk[lane == EngineKind.BLOCK ? 2 : 1];
-        this.light = new SWMRNibbleArray[this.chunks.length][][];
-        this.emptiness = new boolean[this.chunks.length][];
+        this.scalar = scalar;
+        final TestWorld world = MCBootstrap.allocate(TestWorld.class);
+        if (scalar) {
+            this.engine = new ScalarSkyEngine(world);
+        } else {
+            this.engine = lane == EngineKind.BLOCK ? new SupernovaBlockEngine(world, new SnapshotChunkMap()) : new SupernovaSkyEngine(world, new SnapshotChunkMap());
+        }
+        this.chunks = new TestChunk[chunkCount];
+        world.chunks = this.chunks;
         this.pendingSections = new Boolean[this.chunks.length][];
         this.pendingPositions = newPositions();
         this.sizeX = this.chunks.length * 16;
@@ -124,16 +188,15 @@ final class LightFixture {
         this.palette = palette;
         this.late = late;
         for (int cx = 0; cx < this.chunks.length; cx++) {
-            this.chunks[cx] = new Chunk(MCBootstrap.getServerWorld(), cx, 0);
+            this.chunks[cx] = new TestChunk(world, cx);
         }
     }
 
-    /** Two chunks for block light, to cover a seam; one for sky, whose neighbors would let in light the solver cannot see. */
-    LightFixture(EngineKind lane, long seed, boolean late, Kind... palette) {
-        this(lane, 32, seed, late, palette);
+    LightFixture(EngineKind lane, boolean scalar, long seed, boolean late, Kind... palette) {
+        this(lane, scalar, defaultChunks(lane), 32, seed, late, palette);
         for (int cx = 0; cx < this.chunks.length; cx++) {
             for (int sy = MIN_SECTION; sy < MIN_SECTION + this.sizeY / 16; sy++) {
-                this.chunks[cx].getBlockStorageArray()[sy] = new TestSection(sy << 4, false);
+                this.chunks[cx].getBlockStorageArray()[sy] = new FixtureSection(sy << 4);
             }
         }
         // Closed below, and closed above for block light, because the engine lights the sections beyond and the solver does not.
@@ -150,12 +213,21 @@ final class LightFixture {
 
     /** A section exists only once something is placed in it. */
     LightFixture(EngineKind lane, int sections) {
-        this(lane, sections * 16, 0, false, null);
+        this(lane, false, sections, defaultChunks(lane));
+    }
+
+    /** Chunks outside the layout are never loaded, so a second sky chunk lets in nothing the solver cannot see. */
+    LightFixture(EngineKind lane, boolean scalar, int sections, int chunkCount) {
+        this(lane, scalar, chunkCount, sections * 16, 0, false, null);
         for (int z = 0; z < SIZE_Z; z++) {
             for (int x = 0; x < this.sizeX; x++) {
                 place(x, 0, z, Kind.STONE);
             }
         }
+    }
+
+    private static int defaultChunks(EngineKind lane) {
+        return lane == EngineKind.BLOCK ? 2 : 1;
     }
 
     private IntOpenHashSet[] newPositions() {
@@ -175,10 +247,10 @@ final class LightFixture {
         this.cells[index(x, y, z)] = kind.cell;
         final ExtendedBlockStorage[] storage = this.chunks[cx].getBlockStorageArray();
         ExtendedBlockStorage section = storage[sectionY];
-        final boolean lit = this.light[cx] != null;
+        final boolean lit = this.chunks[cx].isLightUsable();
         if (section == null) {
             if (kind == Kind.AIR) return;
-            storage[sectionY] = section = new TestSection(sectionY << 4, false);
+            storage[sectionY] = section = new FixtureSection(sectionY << 4);
             if (lit) {
                 if (this.pendingSections[cx] == null) this.pendingSections[cx] = new Boolean[WorldUtil.getTotalSections()];
                 this.pendingSections[cx][sectionY - WorldUtil.getMinSection()] = Boolean.FALSE;
@@ -191,18 +263,70 @@ final class LightFixture {
 
     void lightChunks() {
         for (int cx = 0; cx < this.chunks.length; cx++) {
-            final Chunk chunk = this.chunks[cx];
-            this.light[cx] = new SWMRNibbleArray[][] { SupernovaEngine.getFilledEmptyLight(), SupernovaEngine.getFilledEmptyLight(), SupernovaEngine.getFilledEmptyLight() };
-            openCaches(cx);
-            this.emptiness[cx] = this.engine.handleEmptySectionChanges(chunk, SupernovaEngine.getEmptySectionsForChunk(chunk), true);
-            this.engine.lightChunk(chunk, false);
-            publish();
+            lightChunk(cx);
         }
+    }
+
+    void lightChunk(int cx) {
+        this.engine.light(this.chunks[cx]);
+        assertPublished();
+        this.chunks[cx].setLightUsable(true);
+    }
+
+    /** Emptiness maps are not saved, so a chunk comes back without them. */
+    void setPresent(int cx, boolean present) {
+        this.chunks[cx].present = present;
+        this.chunks[cx].skyEmptiness = null;
+        this.chunks[cx].blockEmptiness = null;
+    }
+
+    void clearDirty() {
+        for (final TestChunk chunk : this.chunks) {
+            chunk.dirty = false;
+        }
+    }
+
+    boolean anyDirty() {
+        for (final TestChunk chunk : this.chunks) {
+            if (chunk.dirty) return true;
+        }
+        return false;
+    }
+
+    void checkEdges(int cx) {
+        final IntOpenHashSet sections = new IntOpenHashSet();
+        for (int s = WorldUtil.getMinLightSection(); s <= WorldUtil.getMaxLightSection(); s++) {
+            sections.add(s);
+        }
+        this.engine.checkChunkEdges(cx, 0, sections);
+        assertPublished();
+    }
+
+    int edgeCheckWork(int cx) {
+        this.engine.lastBfsIncreaseTotal = 0;
+        this.engine.lastBfsDecreaseTotal = 0;
+        checkEdges(cx);
+        return this.engine.lastBfsIncreaseTotal + this.engine.lastBfsDecreaseTotal;
     }
 
     void applyEdits() {
         this.edits++;
         process(takeSections(), takePositions());
+    }
+
+    /** Applies the placements the way the client receives many at once: straight into the sections, along with outdated light. */
+    void resendSections(int cx, Runnable placements) {
+        final TestChunk chunk = this.chunks[cx];
+        final SectionUpdate update = new SectionUpdate(chunk, 0xFFFF);
+        placements.run();
+        takeSections();
+        takePositions();
+        for (final SWMRNibbleArray[] nibbles : new SWMRNibbleArray[][] { chunk.skyR, chunk.skyG, chunk.skyB, chunk.blockR, chunk.blockG, chunk.blockB }) {
+            if (nibbles != null) Arrays.fill(nibbles, new SWMRNibbleArray());
+        }
+        update.finish();
+        this.engine.blocksChangedInChunk(cx, 0, update.changedPositions, update.changedSections);
+        assertPublished();
     }
 
     private Boolean[][] takeSections() {
@@ -220,15 +344,8 @@ final class LightFixture {
     private void process(Boolean[][] sections, IntOpenHashSet[] positions) {
         for (int cx = 0; cx < this.chunks.length; cx++) {
             if (sections[cx] == null && positions[cx].isEmpty()) continue;
-            openCaches(cx);
-            if (sections[cx] != null) {
-                final boolean[] ret = this.engine.handleEmptySectionChanges(this.chunks[cx], sections[cx], false);
-                if (ret != null) this.emptiness[cx] = ret;
-            }
-            if (!positions[cx].isEmpty()) {
-                this.engine.processBlockPositionChanges(this.chunks[cx], cx, 0, positions[cx]);
-            }
-            publish();
+            this.engine.blocksChangedInChunk(cx, 0, positions[cx], sections[cx]);
+            assertPublished();
         }
     }
 
@@ -258,30 +375,42 @@ final class LightFixture {
         return true;
     }
 
-    /** Stands in for {@link SupernovaEngine#setupCaches}, which needs the mixin-applied world and chunks. */
-    private void openCaches(int centerX) {
-        this.engine.setupEncodeOffset(centerX * 16 + 7, 128, 7);
+    void assertPublished() {
+        assertCachesCleared();
         for (int cx = 0; cx < this.chunks.length; cx++) {
-            if (this.light[cx] == null) continue;
-            this.engine.setChunkInCache(cx, 0, this.chunks[cx]);
-            this.engine.setEmptinessMapCache(cx, 0, this.emptiness[cx]);
-            this.engine.setBlocksForChunkInCache(cx, 0, this.chunks[cx].getBlockStorageArray());
-            this.engine.setNibblesForChunkInCache(cx, 0, this.light[cx][0]);
-            this.engine.setChannelNibblesForChunkInCache(this.engine.nibbleCacheR, cx, 0, this.light[cx][0]);
-            this.engine.setChannelNibblesForChunkInCache(this.engine.nibbleCacheG, cx, 0, this.light[cx][1]);
-            this.engine.setChannelNibblesForChunkInCache(this.engine.nibbleCacheB, cx, 0, this.light[cx][2]);
+            final TestChunk chunk = this.chunks[cx];
+            for (final SWMRNibbleArray[] nibbles : new SWMRNibbleArray[][] { chunk.skyR, chunk.skyG, chunk.skyB, chunk.blockR, chunk.blockG, chunk.blockB }) {
+                if (nibbles == null) continue;
+                for (int i = 0; i < nibbles.length; i++) {
+                    if (nibbles[i].isDirty()) {
+                        fail((this.scalar ? "scalar " : "") + this.lane + " seed " + this.seed + ": unpublished light in chunk " + cx + " section " + (WorldUtil.getMinLightSection() + i));
+                    }
+                }
+            }
         }
     }
 
-    private void publish() {
-        this.engine.updateVisible();
-        this.engine.destroyCaches();
+    void assertCachesCleared() {
+        for (final SWMRNibbleArray nibble : this.engine.nibbleCache) assertNull(nibble);
+        if (this.engine instanceof SupernovaRGBEngine rgb) {
+            for (final int[] packed : rgb.packedRGBCache) assertNull(packed);
+            for (final boolean dirty : rgb.packedCacheDirty) assertFalse(dirty);
+        }
     }
 
-    private int published(int x, int y, int z) {
-        final SWMRNibbleArray[][] channels = this.light[x >> 4];
-        final int section = ((MIN_Y + y) >> 4) - WorldUtil.getMinLightSection(), local = BFSTestHelper.localIndex(x, y, z);
-        return PackedColorLight.pack(channels[0][section].getVisible(local), channels[1][section].getVisible(local), channels[2][section].getVisible(local));
+    int vanillaBlockLight(int x, int y, int z) {
+        return this.chunks[x >> 4].getBlockStorageArray()[(MIN_Y + y) >> 4].getExtBlocklightValue(x & 15, y & 15, z);
+    }
+
+    int published(int x, int y, int z) {
+        final TestChunk chunk = this.chunks[x >> 4];
+        final boolean sky = this.lane == EngineKind.SKY;
+        final int section = ((MIN_Y + y) >> 4) - WorldUtil.getMinLightSection();
+        final int r = ChunkLightHelper.readSkyChannel(sky ? chunk.skyR : chunk.blockR, section, x, y, z, sky ? 15 : 0);
+        if (this.scalar) return PackedColorLight.pack(r, r, r);
+        final int g = ChunkLightHelper.readSkyChannel(sky ? chunk.skyG : chunk.blockG, section, x, y, z, sky ? r : 0);
+        final int b = ChunkLightHelper.readSkyChannel(sky ? chunk.skyB : chunk.blockB, section, x, y, z, sky ? r : 0);
+        return PackedColorLight.pack(r, g, b);
     }
 
     void assertMatches() {
@@ -300,7 +429,7 @@ final class LightFixture {
             }
         }
         if (wrong != 0) {
-            fail(this.lane + " " + (this.palette == null ? "layout" : Arrays.toString(this.palette)) + " seed " + this.seed + (this.edits == 0 ? " initial" : " edit " + this.edits) + ": " + wrong
+            fail((this.scalar ? "scalar " : "") + this.lane + " " + (this.palette == null ? "layout" : Arrays.toString(this.palette)) + " seed " + this.seed + (this.edits == 0 ? " initial" : " edit " + this.edits) + ": " + wrong
                 + " wrong cells, first " + first);
         }
     }

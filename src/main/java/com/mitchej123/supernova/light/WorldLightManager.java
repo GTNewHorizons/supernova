@@ -11,6 +11,8 @@ import com.mitchej123.supernova.light.engine.SupernovaSkyEngine;
 import com.gtnewhorizon.gtnhlib.util.ServerThreadUtil;
 import com.mitchej123.supernova.util.CoordinateUtils;
 import com.mitchej123.supernova.util.SnapshotChunkMap;
+import it.unimi.dsi.fastutil.ints.IntIterator;
+import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.network.play.server.S21PacketChunkData;
 import net.minecraft.world.World;
@@ -18,7 +20,9 @@ import net.minecraft.world.WorldServer;
 import net.minecraft.world.chunk.Chunk;
 import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
 
+import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedDeque;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -51,6 +55,7 @@ public final class WorldLightManager {
     private final LightStats stats;
 
     private final InitialLightCoordinator initialLighting;
+    private final HeldChanges heldChanges;
 
     private final Lane skyLane;
     private final Lane blockLane;
@@ -61,6 +66,9 @@ public final class WorldLightManager {
     private static final long SERVER_BATCH_BUDGET_NS = 10_000_000L;
     private static final long CLIENT_TICK_BUDGET_NS = 2_000_000L;
     private boolean clientStartsWithSky = true;
+    /** Main thread only. */
+    boolean lightCheckRunning;
+    private final Queue<Runnable> afterClientDrain = new ConcurrentLinkedQueue<>();
 
     public WorldLightManager(final World world, final boolean hasSkyLight, final boolean hasBlockLight) {
         this.world = world;
@@ -80,6 +88,7 @@ public final class WorldLightManager {
         if (this.skyQueue != null) this.skyQueue.setStats(this.stats);
         if (this.blockQueue != null) this.blockQueue.setStats(this.stats);
         this.initialLighting = new InitialLightCoordinator(this.skyQueue, this.blockQueue, new ChunkLightPublisher(), this.loadedChunkMap::get);
+        this.heldChanges = world.isRemote ? null : new HeldChanges(this::queueChanges);
 
         this.skyLane = hasSkyLight ? new Lane("Sky", InitialLightCoordinator.SKY, this.skyQueue, this.cachedSkyPropagators, this.skyEngineFactory,
             this.stats.skyChangeBudgetYields, this.stats.skyWorkerTimeNs, this.stats.skyTasksProcessed) : null;
@@ -129,9 +138,9 @@ public final class WorldLightManager {
 
     /** Seam light is final only once no loaded neighbor is mid-relight, and 1.7.10 cannot correct a chunk once sent. */
     public boolean isReadyToSend(final int cx, final int cz) {
-        if (!isChunkLightReady(cx, cz)) return false;
-        return isNeighborSettled(cx - 1, cz) && isNeighborSettled(cx + 1, cz)
-            && isNeighborSettled(cx, cz - 1) && isNeighborSettled(cx, cz + 1);
+        return isChunkLightReady(cx, cz) && isNeighborSettled(cx - 1, cz) && isNeighborSettled(cx + 1, cz)
+            && isNeighborSettled(cx, cz - 1) && isNeighborSettled(cx, cz + 1)
+            && pendingWorkFutureAt(CoordinateUtils.getChunkKey(cx, cz)) == null;
     }
 
     private boolean isChunkLightReady(final int cx, final int cz) {
@@ -163,8 +172,28 @@ public final class WorldLightManager {
 
     public void queueBlockChange(final int x, final int y, final int z) {
         this.dynamicEmission.refreshPosition(x, y, z);
+        if (this.heldChanges != null) {
+            this.heldChanges.add(x, y, z);
+            return;
+        }
         if (this.skyQueue != null) this.skyQueue.queueBlockChange(x, y, z);
         if (this.blockQueue != null) this.blockQueue.queueBlockChange(x, y, z);
+    }
+
+    /** Take before writing a block, for {@link #mayHaveMisread}. */
+    public int finishedTasks() {
+        return (this.skyQueue == null ? 0 : this.skyQueue.finishedTasks()) + (this.blockQueue == null ? 0 : this.blockQueue.finishedTasks());
+    }
+
+    /** Ids are written in two steps, so a worker can read stone turning into ore as a torch. The count goes last, or a task ending in between is missed. */
+    public boolean mayHaveMisread(final int cx, final int cz, final int finishedBefore) {
+        if (this.heldChanges == null) return false;
+        return this.skyQueue != null && this.skyQueue.isReadingNear(cx, cz) || this.blockQueue != null && this.blockQueue.isReadingNear(cx, cz)
+            || this.finishedTasks() != finishedBefore;
+    }
+
+    public void releaseHeldChanges() {
+        if (this.heldChanges != null) this.heldChanges.releaseAll();
     }
 
     public void tileEntityChanged(final int x, final int y, final int z) {
@@ -177,8 +206,29 @@ public final class WorldLightManager {
 
     /** A section appeared or vanished: the emptiness map and any nibble that depends on it have to be recomputed. */
     public void queueSectionChange(final int cx, final int sectionY, final int cz, final boolean empty) {
+        if (this.heldChanges != null) {
+            this.heldChanges.addSection(cx, sectionY, cz, empty);
+            return;
+        }
         if (this.skyQueue != null) this.skyQueue.queueSectionChange(cx, sectionY, cz, empty);
         if (this.blockQueue != null) this.blockQueue.queueSectionChange(cx, sectionY, cz, empty);
+    }
+
+    public void queueSectionUpdate(final int cx, final int cz, final SectionUpdate update) {
+        final IntIterator it = update.changedPositions.iterator();
+        while (it.hasNext()) {
+            final int packed = it.nextInt();
+            this.dynamicEmission.refreshPosition(cx << 4 | packed & 15, packed >> 8, cz << 4 | packed >> 4 & 15);
+        }
+        this.queueChanges(cx, cz, update.changedPositions, update.changedSections);
+    }
+
+    private void queueChanges(final int cx, final int cz, final IntOpenHashSet positions, final Boolean[] sections) {
+        // The queue takes over what it is given, so the lanes must not share it.
+        if (this.skyQueue != null) {
+            this.skyQueue.queueChanges(cx, cz, positions == null ? null : new IntOpenHashSet(positions), sections == null ? null : sections.clone());
+        }
+        if (this.blockQueue != null) this.blockQueue.queueChanges(cx, cz, positions, sections);
     }
 
     public void queueEdgeChecks(final int cx, final int cz) {
@@ -186,11 +236,18 @@ public final class WorldLightManager {
         if (this.blockQueue != null) this.blockQueue.queueEdgeCheckAllSections(cx, cz);
     }
 
-    public void queueChunkLight(final int cx, final int cz, final Chunk chunk, final Boolean[] emptySections) {
-        this.initialLighting.queue(cx, cz, chunk, emptySections);
+    /** Server only: a border may have changed while this chunk, saved with its light, was unloaded. */
+    public void queueRestoredEdges(final int cx, final int cz) {
+        if (this.skyQueue != null) this.skyQueue.queueRestoredEdges(cx, cz);
+        if (this.blockQueue != null) this.blockQueue.queueRestoredEdges(cx, cz);
+    }
+
+    public void queueChunkLight(final int cx, final int cz, final Chunk chunk) {
+        this.initialLighting.queue(cx, cz, chunk);
     }
 
     public void removeChunkFromQueues(final int cx, final int cz) {
+        if (this.heldChanges != null) this.heldChanges.drop(CoordinateUtils.getChunkKey(cx, cz));
         this.initialLighting.removeChunk(cx, cz);
     }
 
@@ -200,6 +257,7 @@ public final class WorldLightManager {
 
     /** Backs {@link com.mitchej123.supernova.api.ExtendedWorld#supernova$hasChunkPendingLight}. */
     public boolean hasChunkPendingLight(final int cx, final int cz) {
+        if (this.heldChanges != null) this.heldChanges.release(CoordinateUtils.getChunkKey(cx, cz));
         return (this.skyQueue != null && this.skyQueue.hasPendingWork(cx, cz)) || (this.blockQueue != null && this.blockQueue.hasPendingWork(cx, cz));
     }
 
@@ -210,6 +268,17 @@ public final class WorldLightManager {
 
     public void drainClientLight() {
         drainClientLight(System::nanoTime);
+        // Counted up front: a task that queues another one runs it next tick.
+        for (int n = this.afterClientDrain.size(); n > 0; --n) this.afterClientDrain.poll().run();
+    }
+
+    /** Client only: runs on the main thread outside any light task or lock. */
+    void afterNextClientDrain(final Runnable task) {
+        this.afterClientDrain.add(task);
+    }
+
+    boolean isRunning() {
+        return this.running;
     }
 
     void drainClientLight(final LongSupplier nanoTime) {
@@ -336,15 +405,18 @@ public final class WorldLightManager {
             }
 
             boolean valueOverflow = false;
-            // checkEdges=false: neighbor light still seeds via propagateNeighbourLevels; seams wait for their own pass.
             if (task.initialLightChunk != null) {
                 // Exactly one lane counts, or a world with both would double-count.
                 if (stats && (lane.mask == InitialLightCoordinator.SKY || this.skyQueue == null)) this.stats.initialLightsRun.incrementAndGet();
-                engine.light(task.initialLightChunk, task.initialLightEmptySections, false);
+                engine.light(task.initialLightChunk);
                 valueOverflow = engine.wasQueueOverflowed();
             }
 
-            if (task.changedSectionSet != null || (task.changedPositions != null && !task.changedPositions.isEmpty())) {
+            final boolean hasChanges = task.changedSectionSet != null || task.hasBlockChanges();
+            final boolean deferred = hasChanges && task.initialLightChunk == null && !task.edgePass && !((SupernovaChunk) loaded).isLightUsable()
+                && this.initialLighting.deferChanges(task, lane.mask);
+
+            if (hasChanges && !deferred) {
                 final long t1 = System.nanoTime();
                 engine.blocksChangedInChunk(cx, cz, task.changedPositions, task.changedSectionSet);
                 changesNs = System.nanoTime() - t1;
@@ -381,6 +453,7 @@ public final class WorldLightManager {
             // Retry rather than complete, or the generation publishes half-lit.
             if (finishPropagation && requeueAfterFailure(lane, task, cx, cz)) finishPropagation = false;
             if (finishEdges && requeueEdgesAfterFailure(lane, task, cx, cz)) finishEdges = false;
+            if (task.lightGeneration == 0L) requeueAfterFailure(lane, task, cx, cz);
         } finally {
             if (finishPropagation) this.initialLighting.completePropagation(task, lane.mask);
             if (finishEdges) this.initialLighting.completeEdges(task, lane.mask);
@@ -406,7 +479,7 @@ public final class WorldLightManager {
 
         @Override
         public void beginGeneration(final Chunk chunk) {
-            // Client: stays usable, or MixinWorld's gate drops block changes until publish.
+            // Client: stays usable, or block changes wait until the relight has propagated.
             final boolean keepUsable = WorldLightManager.this.world.isRemote && ((SupernovaChunk) chunk).isLightUsable();
             ((SupernovaChunk) chunk).setLightReady(false);
             ((SupernovaChunk) chunk).setLightUsable(keepUsable);
@@ -462,7 +535,7 @@ public final class WorldLightManager {
             relightAndResend(cx, cz, chunk);
             return false;
         }
-        lane.queue.requeueChunkLight(cx, cz, chunk, SupernovaEngine.getEmptySectionsForChunk(chunk), task.lightGeneration, task.attempts);
+        lane.queue.requeueChunkLight(cx, cz, chunk, task.lightGeneration, task.attempts);
         return true;
     }
 
@@ -473,7 +546,10 @@ public final class WorldLightManager {
                 task.attempts + 1);
             return false;
         }
-        lane.queue.queueInitialLightEdges(cx, cz, task.lightGeneration, task.attempts + 1);
+        synchronized (lane.queue) {
+            lane.queue.queueChanges(cx, cz, task.changedPositions, task.changedSectionSet);
+            lane.queue.queueInitialLightEdges(cx, cz, task.lightGeneration, task.attempts + 1);
+        }
         return true;
     }
 
@@ -487,18 +563,22 @@ public final class WorldLightManager {
     }
 
     /** 1.7.10 has no light packet, so a relight is invisible without a full resend; packet construction must run on the server thread. */
-    private void relightAndResend(final int cx, final int cz, final Chunk chunk) {
+    InitialLightCoordinator.Generation relightAndResend(final int cx, final int cz, final Chunk chunk) {
         final long key = CoordinateUtils.getChunkKey(cx, cz);
-        final InitialLightCoordinator.Generation generation = this.initialLighting.queue(cx, cz, chunk, SupernovaEngine.getEmptySectionsForChunk(chunk));
-        if (this.world.isRemote) return;
+        final InitialLightCoordinator.Generation generation = this.initialLighting.queue(cx, cz, chunk);
+        if (this.world.isRemote) return generation;
         generation.done.addListener(() -> {
-            if (!generation.published) return;
-            try {
-                ServerThreadUtil.addScheduledTask(() -> resendChunk(key));
-            } catch (final IllegalStateException stopping) {
-                // Server went away between the relight finishing and the resend being scheduled.
-            }
+            if (generation.published) scheduleOnServer(() -> resendChunk(key));
         }, Runnable::run);
+        return generation;
+    }
+
+    static void scheduleOnServer(final Runnable task) {
+        try {
+            ServerThreadUtil.addScheduledTask(task);
+        } catch (final IllegalStateException stopping) {
+            // Server went away, and whatever waited on this task ends with it.
+        }
     }
 
     /** Short on purpose: timeout drops readiness, costing a relight instead of a partial save. */
@@ -533,7 +613,17 @@ public final class WorldLightManager {
         return null;
     }
 
+    /** Unlike pendingWorkFutureAt, counts queued restored-edge checks, which a light comparison must wait for. */
+    SettableFuture<Void> anyWorkFuture(final int cx, final int cz) {
+        final long key = CoordinateUtils.getChunkKey(cx, cz);
+        SettableFuture<Void> pending = pendingWorkFutureAt(key);
+        if (pending == null && this.skyQueue != null) pending = this.skyQueue.restoredEdgesFuture(key);
+        if (pending == null && this.blockQueue != null) pending = this.blockQueue.restoredEdgesFuture(key);
+        return pending;
+    }
+
     private SettableFuture<Void> pendingWorkFutureAt(final long key) {
+        if (this.heldChanges != null) this.heldChanges.release(key);
         if (this.skyQueue != null) {
             final SettableFuture<Void> f = this.skyQueue.pendingWorkFuture(key);
             if (f != null) return f;

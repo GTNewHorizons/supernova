@@ -61,7 +61,6 @@ public final class LightStats {
     public final AtomicLong edgeSectionPairsSkippedZero = new AtomicLong();
     public final AtomicLong edgeBlocksTotal = new AtomicLong();
     public final AtomicLong edgeBlocksSkippedTrivial = new AtomicLong();
-    public final AtomicLong edgeBlocksSkippedConsistency = new AtomicLong();
     public final AtomicLong edgeBlocksRecalculated = new AtomicLong();
     public final AtomicLong edgeBlocksMismatched = new AtomicLong();
 
@@ -148,7 +147,6 @@ public final class LightStats {
             sb.append(" skippedZero=").append(this.edgeSectionPairsSkippedZero.get());
             sb.append(" blocks=").append(this.edgeBlocksTotal.get());
             sb.append(" skippedTrivial=").append(this.edgeBlocksSkippedTrivial.get());
-            sb.append(" skippedConsistency=").append(this.edgeBlocksSkippedConsistency.get());
             sb.append(" recalc=").append(this.edgeBlocksRecalculated.get());
             sb.append(" mismatched=").append(this.edgeBlocksMismatched.get());
         }
@@ -181,7 +179,6 @@ public final class LightStats {
         this.edgeSectionPairsSkippedZero.set(0);
         this.edgeBlocksTotal.set(0);
         this.edgeBlocksSkippedTrivial.set(0);
-        this.edgeBlocksSkippedConsistency.set(0);
         this.edgeBlocksRecalculated.set(0);
         this.edgeBlocksMismatched.set(0);
     }

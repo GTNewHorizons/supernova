@@ -54,6 +54,7 @@ public class ScalarSkyEngine extends SupernovaEngine {
         if (chunkY < this.minLightSection || chunkY > this.maxLightSection || this.getChunkInCache(chunkX, chunkZ) == null) {
             return;
         }
+        this.touch(chunkX + 5 * chunkZ + (5 * 5) * chunkY + this.chunkSectionIndexOffset);
         SWMRNibbleArray nib = this.getNibbleFromCache(chunkX, chunkY, chunkZ);
         if (nib == null) {
             if (!initRemovedNibbles) {
@@ -61,57 +62,12 @@ public class ScalarSkyEngine extends SupernovaEngine {
             }
             this.setNibbleInCache(chunkX, chunkY, chunkZ, nib = new SWMRNibbleArray(null, true));
         }
-        this.initSkyNibble(nib, chunkX, chunkY, chunkZ, extrude);
-    }
-
-    private void initSkyNibble(final SWMRNibbleArray nibble, final int chunkX, final int chunkY, final int chunkZ, final boolean extrude) {
-        if (chunkY > this.maxSection) {
-            nibble.setFull();
-            return;
-        }
-        if (chunkY < this.minSection) {
-            nibble.setNonNull();
-            nibble.setZero();
-            return;
-        }
-
-        // Sections above the lowest non-empty one are always full sky.
-        final boolean[] emptinessMap = this.getEmptinessMap(chunkX, chunkZ);
-        int lowestNonEmpty = this.minSection - 1;
-        for (int cy = this.maxSection; cy >= this.minSection; --cy) {
-            if (emptinessMap != null) {
-                if (emptinessMap[cy - this.minSection]) continue;
-            } else {
-                final ExtendedBlockStorage section = this.getChunkSection(chunkX, cy, chunkZ);
-                if (section == null || ((ExtendedSection) section).supernova$hasNoBlocks()) continue;
-            }
-            lowestNonEmpty = cy;
-            break;
-        }
-
-        if (chunkY > lowestNonEmpty) {
-            // Above all terrain: full sky whatever the extrude flag says.
-            nibble.setNonNull();
-            nibble.setFull();
-        } else if (emptinessMap != null && emptinessMap[chunkY - this.minSection]) {
-            if (extrude) {
-                final SWMRNibbleArray above = this.getNibbleFromCache(chunkX, chunkY + 1, chunkZ);
-                if (above != null && above.isFullUpdating()) {
-                    nibble.setFull();
-                } else {
-                    nibble.setNonNull();
-                    nibble.setZero();
-                }
-            } else {
-                nibble.setNonNull();
-            }
-        } else {
-            nibble.setNonNull();
-        }
+        this.initSkyNibble(this.nibbleCache, nib, chunkX, chunkY, chunkZ, extrude);
     }
 
     @Override
     protected void setNibbleNull(final int chunkX, final int chunkY, final int chunkZ) {
+        this.touch(chunkX + 5 * chunkZ + (5 * 5) * chunkY + this.chunkSectionIndexOffset);
         final SWMRNibbleArray nib = this.getNibbleFromCache(chunkX, chunkY, chunkZ);
         if (nib != null) {
             nib.setNull();
@@ -181,14 +137,15 @@ public class ScalarSkyEngine extends SupernovaEngine {
         final int encodeOffset = this.coordinateOffset;
         final long propagateDirection = AxisDirection.POSITIVE_Y.everythingButThisDirection;
 
-        final int extrudedLevel = this.getLightLevelExtruded(worldX, startY + 1, worldZ);
-        if (extrudedLevel == 0) {
+        // Only full daylight falls without fading; anything dimmer spreads like other light.
+        if (this.getLightLevelExtruded(worldX, startY + 1, worldZ) != 15) {
             return startY;
         }
 
         this.checkNullSection(worldX >> 4, startY >> 4, worldZ >> 4, extrudeInitialised);
 
-        int currentSky = extrudedLevel;
+        // WRITE, not a plain seed: the column's decrease may clear these cells before the increase reads them.
+        final long writeFlag = delayLightSet ? FLAG_WRITE_LEVEL : 0L;
 
         Block above = this.getBlock(worldX, startY + 1, worldZ);
         long[] aboveBits = FaceOcclusion.sidedFaceBits(this.lastBlockId);
@@ -199,7 +156,8 @@ public class ScalarSkyEngine extends SupernovaEngine {
                 this.checkNullSection(worldX >> 4, startY >> 4, worldZ >> 4, extrudeInitialised);
             }
             final Block current = this.getBlock(worldX, startY, worldZ);
-            final long[] bits = FaceOcclusion.sidedFaceBits(this.lastBlockId);
+            final int currentId = this.lastBlockId;
+            final long[] bits = FaceOcclusion.sidedFaceBits(currentId);
             final int meta = this.getBlockMeta(worldX, startY, worldZ);
 
             // Light must leave the block above through its bottom face (axisDir 5).
@@ -214,16 +172,16 @@ public class ScalarSkyEngine extends SupernovaEngine {
                 break;
             }
 
-            if (currentOpacity > 0) {
-                currentSky -= currentOpacity;
-                if (currentSky <= 0) {
-                    break;
-                }
+            final int currentSky = 15 - currentOpacity;
+            if (currentSky <= 0) {
+                break;
             }
 
             this.appendToIncreaseQueue(encodeCoords(worldX, worldZ, startY, encodeOffset)
                     | this.encodeQueueLevel(currentSky)
-                    | (propagateDirection << DIRECTION_SHIFT));
+                    | (propagateDirection << DIRECTION_SHIFT)
+                    | writeFlag
+                    | sidedFlag(currentId));
 
             if (this.getNibbleFromCache(worldX >> 4, startY >> 4, worldZ >> 4) == null) {
                 --this.increaseQueueInitialLength;
@@ -240,6 +198,9 @@ public class ScalarSkyEngine extends SupernovaEngine {
                 above = current;
                 aboveBits = bits;
                 aboveMeta = meta;
+            }
+            if (currentSky < 15) {
+                break;
             }
         }
 
@@ -312,9 +273,11 @@ public class ScalarSkyEngine extends SupernovaEngine {
 
         if (currentLevel == 15) {
             // 15 is a sky source: re-propagate, never decrease.
+            final int sectionIndex = (worldX >> 4) + 5 * (worldZ >> 4) + (5 * 5) * (worldY >> 4) + this.chunkSectionIndexOffset;
             this.appendToIncreaseQueue(encodeCoords(worldX, worldZ, worldY, encodeOffset)
                     | this.encodeQueueLevel(15)
-                    | (((long) ALL_DIRECTIONS_BITSET) << DIRECTION_SHIFT));
+                    | (((long) ALL_DIRECTIONS_BITSET) << DIRECTION_SHIFT)
+                    | sidedFlag(this.getBlockIdFast(sectionIndex, worldX & 15, worldY & 15, worldZ & 15)));
         } else {
             this.setLightLevel(worldX, worldY, worldZ, 0);
             this.appendToDecreaseQueue(encodeCoords(worldX, worldZ, worldY, encodeOffset)
@@ -331,11 +294,8 @@ public class ScalarSkyEngine extends SupernovaEngine {
 
         final int sectionOffset = this.chunkSectionIndexOffset;
         final Block centerBlock = this.getBlock(worldX, worldY, worldZ);
-        final long[] bits = FaceOcclusion.sidedFaceBits(this.lastBlockId);
-        final int rawOpacity = centerBlock.getLightOpacity();
+        final int centerId = this.lastBlockId;
         final int meta = this.getBlockMeta(worldX, worldY, worldZ);
-        final boolean sidedTransparent = rawOpacity > 1 && bits != FaceOcclusion.NOT_SIDED;
-        final int uniformAbsorption = !sidedTransparent ? Math.max(1, rawOpacity) : 0;
 
         int level = 0;
         for (final AxisDirection direction : AXIS_DIRECTIONS) {
@@ -347,12 +307,11 @@ public class ScalarSkyEngine extends SupernovaEngine {
             final int localIndex = (offX & 15) | ((offZ & 15) << 4) | ((offY & 15) << 8);
 
             final int neighbourLevel = this.getLightLevel(sectionIndex, localIndex);
+            if (neighbourLevel - 1 <= level) continue;
 
-            final int absorption = sidedTransparent
-                    ? (FaceOcclusion.isFaceSolid(bits, centerBlock, meta, direction.ordinal()) ? Math.max(1, rawOpacity) : 1)
-                    : uniformAbsorption;
+            final int absorption = FaceOcclusion.resolveScalarAbsorption(centerId, centerBlock, meta, direction.ordinal(), worldX, worldY, worldZ);
             final int attenuated = neighbourLevel - absorption;
-            if (attenuated > level) {
+            if (attenuated > level && !this.isSourceFaceClosed(offX, offY, offZ, direction.oppositeOrdinal)) {
                 level = attenuated;
             }
 
@@ -365,7 +324,7 @@ public class ScalarSkyEngine extends SupernovaEngine {
     }
 
     @Override
-    protected void lightChunk(final Chunk chunk, final boolean needsEdgeChecks) {
+    protected void lightChunk(final Chunk chunk) {
         this.rewriteNibbleCacheForSkylight();
         Arrays.fill(this.nullPropagationCheckCache, false);
 
@@ -426,32 +385,20 @@ public class ScalarSkyEngine extends SupernovaEngine {
             }
         }
 
-        if (needsEdgeChecks) {
-            this.performLightIncrease();
-            for (int y = highestNonEmptySection; y >= this.minLightSection; --y) {
-                this.checkNullSection(chunkX, y, chunkZ, false);
-            }
-            super.checkChunkEdges(chunk, this.minLightSection, highestNonEmptySection);
-        } else {
-            for (int y = highestNonEmptySection; y >= this.minLightSection; --y) {
-                this.checkNullSection(chunkX, y, chunkZ, false);
-            }
-            this.propagateNeighbourLevels(chunk, this.minLightSection, highestNonEmptySection);
-            this.performLightIncrease();
+        for (int y = highestNonEmptySection; y >= this.minLightSection; --y) {
+            this.checkNullSection(chunkX, y, chunkZ, false);
         }
+        this.propagateNeighbourLevels(chunk, this.minLightSection, highestNonEmptySection);
+        this.performLightIncrease();
     }
 
     @Override
-    protected void checkChunkEdges(final Chunk chunk, final int fromSection, final int toSection) {
+    protected void prepareBatchedEdgeChecks(final int chunkX, final int chunkZ) {
         Arrays.fill(this.nullPropagationCheckCache, false);
         this.rewriteNibbleCacheForSkylight();
-
-        final int chunkX = chunk.xPosition;
-        final int chunkZ = chunk.zPosition;
-        for (int y = toSection; y >= fromSection; --y) {
+        for (int y = this.maxLightSection; y >= this.minLightSection; --y) {
             this.checkNullSection(chunkX, y, chunkZ, true);
         }
-        super.checkChunkEdges(chunk, fromSection, toSection);
     }
 
     @Override
@@ -472,7 +419,7 @@ public class ScalarSkyEngine extends SupernovaEngine {
             final int posX = ((int) queueValue & 63) + decodeOffsetX;
             final int posZ = (((int) queueValue >>> 6) & 63) + decodeOffsetZ;
             final int posY = (((int) queueValue >>> 12) & COORD_Y_MASK) + decodeOffsetY;
-            final int propagatedLevel = (int) ((queueValue >>> LIGHT_LEVEL_SHIFT) & 0xF);
+            int propagatedLevel = (int) ((queueValue >>> LIGHT_LEVEL_SHIFT) & 0xF);
             final AxisDirection[] checkDirections = OLD_CHECK_DIRECTIONS[(int) ((queueValue >>> DIRECTION_SHIFT) & 63L)];
 
             final boolean checkSourceFaces = this.resolveSourceFaces(queueValue, posX, posY, posZ, sectionOffset);
@@ -482,6 +429,7 @@ public class ScalarSkyEngine extends SupernovaEngine {
                     continue;
                 }
             } else if ((queueValue & FLAG_WRITE_LEVEL) != 0L) {
+                propagatedLevel = Math.max(propagatedLevel, this.getLightLevel(posX, posY, posZ));
                 this.setLightLevel(posX, posY, posZ, propagatedLevel);
             }
 
@@ -580,11 +528,6 @@ public class ScalarSkyEngine extends SupernovaEngine {
                 if (currentLevel == 0) {
                     continue;
                 }
-                // 15 is a sky source: immutable during decrease.
-                if (currentLevel == 15) {
-                    continue;
-                }
-
                 final Block block = this.getBlockFast(sectionIndex, offX & 15, offY & 15, offZ & 15);
                 final int destId = this.lastBlockId;
                 final int absorption;
@@ -619,7 +562,7 @@ public class ScalarSkyEngine extends SupernovaEngine {
                 if (this.setLightLevelInCache(sectionIndex, localIndex, 0)) this.postLightUpdate(sectionIndex, localIndex);
 
                 // Sky light has no per-block emission to re-apply.
-                if (currentLevel > 1) {
+                if (targetLevel > 0) {
                     if (queueLength >= queue.length) {
                         if (queue.length >= MAX_QUEUE_SIZE) {
                             this.queueOverflowed = true;
@@ -628,7 +571,7 @@ public class ScalarSkyEngine extends SupernovaEngine {
                         queue = this.resizeDecreaseQueue();
                     }
                     queue[queueLength++] = encodeCoords(offX, offZ, offY, encodeOffset)
-                            | this.encodeQueueLevel(currentLevel)
+                            | this.encodeQueueLevel(targetLevel)
                             | (propagate.everythingButTheOppositeDirection << DIRECTION_SHIFT)
                             | sFlag;
                 }

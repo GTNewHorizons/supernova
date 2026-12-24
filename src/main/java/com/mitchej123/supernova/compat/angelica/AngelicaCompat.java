@@ -2,8 +2,6 @@ package com.mitchej123.supernova.compat.angelica;
 
 import com.gtnewhorizons.angelica.api.BlockLightProvider;
 import com.gtnewhorizons.angelica.api.TintRegistry;
-import com.gtnewhorizons.angelica.rendering.celeritas.CeleritasWorldRenderer;
-import com.gtnewhorizons.angelica.rendering.celeritas.AngelicaRenderSectionManager;
 import com.mitchej123.supernova.Supernova;
 import com.mitchej123.supernova.client.ColoredLightHelper;
 import com.mitchej123.supernova.client.TintBlendMode;
@@ -36,18 +34,5 @@ public class AngelicaCompat {
     public static void syncTintMode() {
         if (!registered) return;
         TintRegistry.setCurrentByOrdinal(firstOrdinal + TintBlendMode.current.ordinal());
-    }
-
-    public static void rebuildAllSections(final int centerChunkX, final int centerChunkZ) {
-        final CeleritasWorldRenderer renderer = CeleritasWorldRenderer.getInstanceOrNull();
-        if (renderer == null) return;
-        final AngelicaRenderSectionManager sections = renderer.getRenderSectionManager();
-        if (sections == null) return;
-        final int radius = renderer.getEffectiveRenderDistance();
-        for (int dx = -radius; dx <= radius + 2; dx += 3) {
-            for (int dz = -radius; dz <= radius + 2; dz += 3) {
-                sections.onBiomesChanged(centerChunkX + dx, centerChunkZ + dz);
-            }
-        }
     }
 }

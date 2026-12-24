@@ -3,12 +3,15 @@ package com.mitchej123.supernova.command;
 import com.mitchej123.supernova.config.BlockColorConfig;
 import com.mitchej123.supernova.config.BlockTranslucencyConfig;
 import com.mitchej123.supernova.light.LightRegistries;
+import com.mitchej123.supernova.light.LightVerifier;
 import com.mitchej123.supernova.light.WorldLightManager;
 import com.mitchej123.supernova.world.SupernovaWorld;
 import net.minecraft.command.CommandBase;
+import net.minecraft.command.CommandException;
 import net.minecraft.command.ICommandSender;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.util.ChatComponentText;
+import net.minecraft.util.ChunkCoordinates;
 import net.minecraft.util.MathHelper;
 import net.minecraft.world.World;
 
@@ -16,6 +19,10 @@ import java.io.File;
 import java.util.List;
 
 public class CommandSupernova extends CommandBase {
+
+    private static final int CONFIG_FILE_PERMISSION = 4;
+    private static final int MAX_VERIFY_RADIUS = 4;
+    private static final int MAX_RELIGHT_RADIUS = 8;
 
     private final File configDir;
 
@@ -38,8 +45,8 @@ public class CommandSupernova extends CommandBase {
     @Override
     public String getCommandUsage(ICommandSender sender) {
         return this.clientSide
-            ? "/csupernova relight [<cx> <cz> | <radius>] -- relights the client's own copy of the chunks"
-            : "/supernova <colors|translucency> <dump|reload> | relight [<cx> <cz> | <radius>]";
+            ? "/csupernova relight [<cx> <cz> | <radius>] | verify <radius> -- works on the client's own copy of the chunks; verify relights, and so repairs, the area"
+            : "/supernova <colors|translucency> <dump|reload> | relight [<cx> <cz> | <radius>] | verify <radius> (relights, and so repairs, the area)";
     }
 
     @Override
@@ -53,17 +60,27 @@ public class CommandSupernova extends CommandBase {
             processRelightSubcommand(sender, args);
             return;
         }
+        if (args.length == 2 && args[0].equals("verify")) {
+            processVerifySubcommand(sender, args);
+            return;
+        }
         if (!this.clientSide && args.length >= 2) {
             switch (args[0]) {
                 case "colors" -> {
+                    checkMayUseConfigFiles(sender);
                     if (processColorSubcommand(sender, args[1])) return;
                 }
                 case "translucency" -> {
+                    checkMayUseConfigFiles(sender);
                     if (processTranslucencySubcommand(sender, args[1])) return;
                 }
             }
         }
         sender.addChatMessage(new ChatComponentText(getCommandUsage(sender)));
+    }
+
+    private void checkMayUseConfigFiles(ICommandSender sender) {
+        if (!sender.canCommandSenderUseCommand(CONFIG_FILE_PERMISSION, getCommandName())) throw new CommandException("commands.generic.permission");
     }
 
     private boolean processColorSubcommand(ICommandSender sender, String action) {
@@ -100,17 +117,30 @@ public class CommandSupernova extends CommandBase {
         return false;
     }
 
-    private void processRelightSubcommand(ICommandSender sender, String[] args) {
+    private void processVerifySubcommand(ICommandSender sender, String[] args) {
+        final int radius = parseIntBounded(sender, args[1], 1, MAX_VERIFY_RADIUS);
+        final WorldLightManager mgr = lightManager(sender);
+        if (mgr == null) return;
+        final ChunkCoordinates pos = sender.getPlayerCoordinates();
+        LightVerifier.start(sender.getEntityWorld(), mgr, sender, pos.posX >> 4, pos.posZ >> 4, radius);
+    }
+
+    private static WorldLightManager lightManager(ICommandSender sender) {
         final World world = sender.getEntityWorld();
         if (world == null) {
             sender.addChatMessage(new ChatComponentText("No world available."));
-            return;
+            return null;
         }
         final WorldLightManager mgr = ((SupernovaWorld) world).supernova$getLightManager();
         if (mgr == null) {
             sender.addChatMessage(new ChatComponentText("Supernova light manager not available for this world."));
-            return;
         }
+        return mgr;
+    }
+
+    private void processRelightSubcommand(ICommandSender sender, String[] args) {
+        final WorldLightManager mgr = lightManager(sender);
+        if (mgr == null) return;
 
         if (args.length == 3) {
             // /supernova relight <cx> <cz>
@@ -127,7 +157,7 @@ public class CommandSupernova extends CommandBase {
                 sender.addChatMessage(new ChatComponentText("Radius form requires a player sender."));
                 return;
             }
-            final int radius = Math.min(parseIntWithMin(sender, args[1], 0), 16);
+            final int radius = Math.min(parseIntWithMin(sender, args[1], 0), MAX_RELIGHT_RADIUS);
             final int playerCx = MathHelper.floor_double(player.posX) >> 4;
             final int playerCz = MathHelper.floor_double(player.posZ) >> 4;
             int count = 0;
@@ -157,8 +187,8 @@ public class CommandSupernova extends CommandBase {
     public List<String> addTabCompletionOptions(ICommandSender sender, String[] args) {
         if (args.length == 1) {
             return this.clientSide
-                ? getListOfStringsMatchingLastWord(args, "relight")
-                : getListOfStringsMatchingLastWord(args, "colors", "translucency", "relight");
+                ? getListOfStringsMatchingLastWord(args, "relight", "verify")
+                : getListOfStringsMatchingLastWord(args, "colors", "translucency", "relight", "verify");
         }
         if (!this.clientSide && args.length == 2 && (args[0].equals("colors") || args[0].equals("translucency"))) {
             return getListOfStringsMatchingLastWord(args, "dump", "reload");

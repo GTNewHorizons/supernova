@@ -2,6 +2,7 @@ package com.mitchej123.supernova.light;
 
 import com.mitchej123.supernova.api.ExtendedSection;
 import com.mitchej123.supernova.util.WorldUtil;
+import net.minecraft.block.Block;
 import net.minecraft.world.chunk.NibbleArray;
 import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
 
@@ -11,6 +12,9 @@ public final class ChunkLightHelper {
 
     /** The sync reads the other lane's nibbles while it may be publishing. */
     private static final ThreadLocal<byte[][]> SYNC_SCRATCH = ThreadLocal.withInitial(() -> new byte[3][SWMRNibbleArray.ARRAY_SIZE]);
+
+    /** What copyBlocks returns for every section without blocks. */
+    static final int[] NO_BLOCKS = new int[16 * 16 * 16];
 
     private ChunkLightHelper() {}
 
@@ -249,5 +253,27 @@ public final class ChunkLightHelper {
 
     public static boolean nibbleAbsent(SWMRNibbleArray nib) {
         return nib == null || nib.isNullNibbleVisible();
+    }
+
+    /** Block id << 4, plus the metadata where it affects light, for each cell of the sections in the mask. */
+    static int[][] copyBlocks(final ExtendedBlockStorage[] sections, final int sectionMask) {
+        final int[][] blocks = new int[sections.length][];
+        for (int i = 0; i < sections.length; ++i) {
+            final ExtendedBlockStorage section = sections[i];
+            blocks[i] = NO_BLOCKS;
+            if ((sectionMask & (1 << i)) == 0 || section == null || ((ExtendedSection) section).supernova$hasNoBlocks()) continue;
+            blocks[i] = new int[NO_BLOCKS.length];
+            for (int cell = 0; cell < NO_BLOCKS.length; ++cell) {
+                final int x = cell & 15, y = cell >>> 8, z = (cell >>> 4) & 15;
+                final int id = Block.getIdFromBlock(section.getBlockByExtId(x, y, z));
+                blocks[i][cell] = id << 4 | (LightRegistries.metaAffectsLight(id) ? section.getExtBlockMetadata(x, y, z) & 15 : 0);
+            }
+        }
+        return blocks;
+    }
+
+    /** The form ChunkTasks keeps changed positions in; cells are ordered x, z, y. */
+    static int packPosition(final int section, final int cell) {
+        return (cell & 0xFF) | (((section + WorldUtil.getMinSection()) << 4) | (cell >>> 8)) << 8;
     }
 }
